@@ -22,6 +22,11 @@ bool positive(double value);
 bool compatible(Quantity quantity, Unit unit);
 void save_text_file(const std::filesystem::path& path, std::string_view text, bool overwrite,
                     const std::filesystem::path& protected_input, Diagnostics& diagnostics);
+// Writes arbitrary bytes through the same staging/publication rules as profile
+// and analysis output: never replaces the source record and never replaces an
+// existing target unless the caller explicitly allowed it.
+void save_bytes_file(const std::filesystem::path& path, std::span<const std::byte> bytes, bool overwrite,
+                     const std::filesystem::path& protected_input, Diagnostics& diagnostics);
 void import_sid(Metadata& attributes, std::string_view sid);
 bool valid_sid(std::string_view sid, bool v2);
 std::string metadata_value(const Metadata&, const std::string& key);

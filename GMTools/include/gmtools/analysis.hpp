@@ -48,6 +48,10 @@ struct IntensityMeasures {
     std::optional<double> pga;
     std::optional<double> pgv;
     std::optional<double> pgd;
+    // True when the peak came from integrating the record rather than from the
+    // current samples, so callers can label it as an estimate.
+    bool pgv_estimated{};
+    bool pgd_estimated{};
     std::optional<double> cav;
     std::optional<double> arias_intensity;
     std::optional<double> significant_duration_5_75;

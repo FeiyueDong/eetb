@@ -6,37 +6,39 @@ GMTools 将一个文件中的地震动记录读成独立通道。可以检查样
 
 需要支持 C++20 的编译器和 xmake 3.0 或更新版本。nlohmann/json 3.10 或更新的 3.x 版本由 xmake 查找或安装。频谱与反应谱使用 Eigen 3.3 或更新的 3.x 版本（xmake 以系统包查找，需可被 pkg-config 或 include 路径发现）。构建 GUI 还需要已安装的 Qt 6.2 或更新的 6.x SDK，包含 Widgets 和 Concurrent 模块。
 
-完整构建包含 CLI、Qt GUI 和标准 miniSEED。安装匹配的 Qt SDK、libmseed 并确保可找到 `mseed.pc` 后，在 `GMTools/` 目录执行：
+完整构建包含 CLI、Qt GUI 和标准 miniSEED，这也是默认配置。安装匹配的 Qt SDK 后，在 `GMTools/` 目录执行：
 
 ```sh
-xmake f -m release --build_gui=y --enable_mseed=y
+xmake f -m release
 xmake build -j 4
 ```
+
+未检测到系统 libmseed 时，xmake 会按固定版本 `v3.5.3` 从 EarthScope 官方仓库下载源码，在项目的包缓存中静态构建，不需要 sudo 安装系统库，也不要求手工准备 SDK。首次构建会联网并校验下载文件的 SHA-256；之后复用包缓存。
 
 默认构建 `gmtools` 和 `gmtools_gui`，二者共用内部静态库 `gmtools_core`。产物位于 `build/<平台>/<架构>/<模式>/`，例如 Linux Release 的 `build/linux/x86_64/release/`。使用 `xmake run gmtools ...` 或 `xmake run gmtools_gui` 可以免去手动拼接路径；这两个目标的运行目录为 `GMTools/`，以下样例中的相对输入与输出路径均以此为基准。
 
 常用配置：
 
 ```sh
-# 只构建 CLI，不查找 Qt
+# 精简构建：只构建 CLI，不查找 Qt，也不包含标准 miniSEED
 xmake f -m release --build_gui=n --enable_mseed=n
 xmake build -j 4
 
-# 只使用 Qt SDK 的 GUI 配置
+# 使用指定的 Qt SDK，并保留精简的 miniSEED 配置
 xmake f -m release --build_gui=y --enable_mseed=n --qt=/path/to/Qt/6.x/gcc_64
 xmake build -j 4
 
-# 启用 miniSEED，使用与当前编译器、架构及运行库匹配的 libmseed 安装目录
-xmake f -m release --build_gui=y --enable_mseed=y --mseed_sdk=/path/to/libmseed
+# 使用与当前编译器、架构及运行库匹配的 libmseed 安装目录（优先于系统包与源码构建）
+xmake f -m release --mseed_sdk=/path/to/libmseed
 xmake build -j 4
 
 # 安装应用到指定目录；gmtools_core 不作为公共 SDK 安装
 xmake install -o /path/to/install
 ```
 
-`--build_gui` 默认 `y`，`--enable_mseed` 默认 `n`；xmake 会记住上次配置，切换时应显式设置开关。Debug 使用 `-m debug`。Windows/MSVC 的 Qt 路径应指向对应的 MSVC SDK；MinGW 使用 `xmake f -p mingw --mingw=/path/to/mingw --qt=/path/to/Qt/mingw_64`，不要混用两套编译器的依赖。MSVC 各目标统一使用 MD/MDd 运行库，CLI 保留 Unicode 入口。
+`--build_gui` 和 `--enable_mseed` 默认都是 `y`；xmake 会记住上次配置，切换时应显式设置开关（旧的 `build/` 配置缓存可能仍写着 `--enable_mseed=n`，此时用 `xmake f -c` 重新配置）。Debug 使用 `-m debug`。Windows/MSVC 的 Qt 路径应指向对应的 MSVC SDK；MinGW 使用 `xmake f -p mingw --mingw=/path/to/mingw --qt=/path/to/Qt/mingw_64`，不要混用两套编译器的依赖。MSVC 各目标统一使用 MD/MDd 运行库，CLI 保留 Unicode 入口。
 
-miniSEED 需要 libmseed 3.5.3 或更新的 3.x 版本。`--mseed_sdk` 下应有 `include/libmseed.h` 和 `lib/`（或 `lib64/`）中的 mseed 库；显式路径无效时直接报错。不指定该选项时，通过 pkg-config 的 `mseed.pc` 查找，可用 `PKG_CONFIG_PATH` 指向安装目录。关闭 miniSEED 时不查找该依赖。分发包含 libmseed 的程序时需附带依赖的 Apache 2.0 许可及适用声明。[EarthScope libmseed](https://github.com/EarthScope/libmseed/tree/v3.5.3)
+miniSEED 适配器需要 libmseed 3.5.3 或更新的 3.x 版本（`< 4.0.0`）。依赖解析顺序为：显式 `--mseed_sdk`（最高优先级，路径下必须有 `include/libmseed.h` 和 `lib/` 或 `lib64/` 中的库；无效时直接报错，不会悄悄改用其他副本）→ 系统 `mseed.pc`（可用 `PKG_CONFIG_PATH` 指定）→ xmake 包缓存中的 v3.5.3 → 下载并静态构建固定版本源码。锁定版本 `v3.5.3`（commit `2d34a80a2edd8ea8c1adc3169726fb6f8e0c2578`，源码包 SHA-256 `1173bf3bcdb16a94b3d360d46ab4b3b7f2e22733a894babd625e9671d7cd9278`），不跟踪 `main`，也不自动升级。离线环境可预先准备源码包缓存或通过 `--mseed_sdk` 指定本地 SDK。关闭 miniSEED（`--enable_mseed=n`）时不查找该依赖，但标准 miniSEED 的 Reader/Writer 会显示为不可用并给出说明。分发包含 libmseed 的程序时需附带依赖的 Apache 2.0 许可及适用声明。[EarthScope libmseed](https://github.com/EarthScope/libmseed/tree/v3.5.3)
 
 GUI 的翻译源文件为 [`translations/gmtools_zh_CN.ts`](translations/gmtools_zh_CN.ts)。构建 GUI 时需要 Qt Linguist 的 `lrelease`；xmake 会把它生成到产物的 `translations/` 目录，找不到工具时 GUI 构建报错，CLI 构建不受影响。修改界面文字后用 `lupdate src -ts translations/gmtools_zh_CN.ts` 更新源文件，再由构建完成编译。
 
@@ -53,7 +55,7 @@ GUI 的翻译源文件为 [`translations/gmtools_zh_CN.ts`](translations/gmtools
 | Modified miniSEED | 实验性 | — | 专用 wc/wt/ws 包头和 Steim-2 读取，可选择原始 counts 或文件灵敏度标定。武汉 wc 实录已核验，wt/ws 设备实录待验收。两种构建配置均包含此 Reader。 |
 | NIED K-NET / KiK-net ASCII | 实验性 | — | 单文件单分量，通过头段辨认格式，按 Scale Factor 把有符号整数 counts 标定为 cm/s²。正式样本验收待完成。[NIED ASCII 格式](https://www.kyoshin.bosai.go.jp/en/knetascii/) |
 | SAC Binary | 实验性 | 实验性 | 读取两种字节序的 v6/v7 等间隔 ITIME 记录。输出为小端 v6/v7，默认 v7 含双精度 footer，两者的波形均为 float32。[SAC Binary 规范](https://ds.iris.edu/files/sac-manual/manual/file_format.html) |
-| miniSEED 2 / 3 | 实验性，可选 | 实验性，可选 | v2/v3 共用读取入口，当前允许 INT16、INT32、FLOAT32、FLOAT64、Steim-1、Steim-2 波形编码。可写 FLOAT64（默认）、FLOAT32、INT32 或 Steim-2，`mseed` 写 v3，`mseed2` 写受标识和时间表示约束的 v2。[EarthScope libmseed](https://github.com/EarthScope/libmseed/tree/v3.5.3) |
+| miniSEED 2 / 3 | 实验性（默认构建包含） | 实验性（默认构建包含） | v2/v3 共用读取入口，当前允许 INT16、INT32、FLOAT32、FLOAT64、Steim-1、Steim-2 波形编码。可写 FLOAT64（默认）、FLOAT32、INT32 或 Steim-2，`mseed` 写 v3，`mseed2` 写受标识和时间表示约束的 v2。[EarthScope libmseed](https://github.com/EarthScope/libmseed/tree/v3.5.3) |
 
 第三阶段核验了台湾台站小端 SAC v6 原件、小端 v6/v7 写出和独立生成的大端 v6 输入。标准 miniSEED 核验了花莲 v2 FLOAT32 实录、libmseed 的六种 v2 编码参考文件，以及 v2/v3 各四种输出编码。[分项验收记录](docs/validation/GMTOOLS_PHASE3_RESULTS.md)
 
@@ -257,15 +259,15 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 `analyze` 与 GUI 的数据分析窗口只读当前记录的一条通道，不修改样本、单位、处理历史或导出勾选。统计与峰值在原始数值上计算；强度、积分与反应谱在临时 SI 副本上计算，通道本身保持不变。
 
 - **时域统计**：样本数、采样间隔与频率、时程长度、极小值、极大值、绝对峰值、带符号峰值、峰值点与峰值时刻、均值、总体标准差、RMS。峰值并列时取首次出现；缺少有效采样间隔时不给出峰值时刻与时程长度。
-- **强度指标**：PGA、CAV、Arias 强度 `IA = π/(2g₀)·∫a²dt`（`g₀ = 9.80665 m/s²`），以及 5–75% 与 5–95% 显著持时（沿累积能量线性插值）。积分方案 `none` 只取当前物理量峰值；`trapezoid` 以零初值做梯形积分；`trapezoid-detrend` 在每级积分后做线性去趋势再进入下一级。积分得到的峰值标记为估计值。
-- **频谱**：FFT 模值、单边幅值谱、FAS 与 Welch 功率谱密度。幅值谱对 DC 与偶数长度的 Nyquist 点不折叠，其余单边频点乘 2；`FAS = dt·|X|`；PSD 使用对称窗并按窗能量与分段数归一化。默认矩形窗、不去均值、FFT 长度等于样本数；补零只细化频率采样，不缩短记录。
+- **强度指标**：PGA、PGV、PGD 按通道物理量直接给出；CAV、Arias 强度 `IA = π/(2g₀)·∫a²dt`（`g₀ = 9.80665 m/s²`）以及 5–75% 与 5–95% 显著持时（沿累积能量线性插值）在时间轴有效时计算。积分方案 `none` 不推测其他物理量；`trapezoid` 以零初值做梯形积分；`trapezoid-detrend` 在每级积分后做线性去趋势再进入下一级。只有真正执行积分得到的 PGV/PGD 才标记为“积分估计”；无单位或计数通道只给通用统计并说明原因，缺少采样间隔时直接峰值仍可用而积分与持时不可用。
+- **频谱**：FFT 模值、单边幅值谱、FAS 与 Welch 功率谱密度。前三类固定使用整段记录的 FFT，默认矩形窗、不去均值、长度等于样本数；只有 PSD 做 Welch 分段平均（默认对称 Hann 窗、逐段去均值、分段 4096、重叠 50%）。幅值谱对 DC 与偶数长度的 Nyquist 点不折叠，其余单边频点乘 2；`FAS = dt·|X|`；PSD 按窗能量与分段数归一化。补零只细化频率采样，不缩短记录；`--welch` 只对 PSD 有效，与其他谱型组合会明确报错。
 - **反应谱**：用零阶保持（FOH）递推解单位质量单自由度振子，输出 `Sd`、`Sv`、真实绝对加速度 `Sa`、`PSV = ωSd` 与 `PSA = ω²Sd`。默认 5% 阻尼、周期 0–5 s、步长 0.02 s；峰值取在输入采样边界（含初始状态）。
 
 频谱与反应谱要求已知且为正的采样间隔；强度与积分还要求物理量为加速度且单位可换算到 SI；计数（counts）不会被隐式标定或当作加速度。参数、窗、分段与归一化方式都写入导出结果的 JSON 头，便于复核。
 
 计算限制：FFT 长度上限 `2^24`，Welch 分段数上限 `100000`，反应谱周期点上限 `100000`；超出限制或窗能量为零时报错，不会静默降采样或修改参数。补零只改变频率采样密度，不提高真实频率分辨率。
 
-`--type` 取 `stats`、`intensity`、`fft`、`amplitude`、`fas`、`psd`、`response`。`stats` 与 `intensity` 默认把 JSON 写到标准输出；频谱与反应谱必须用 `-o` 指定 CSV，已有目标需 `--overwrite`。CSV 首行为 `# GMTools analysis 1`，次行为记录通道、物理量、单位、窗、分段、FFT 长度与方法的注释行；按 `#` 跳过注释即可用任意表格程序读取。计算始终使用完整样本，界面上的抽稀只影响显示。
+`--type` 取 `stats`、`intensity`、`fft`、`amplitude`、`fas`、`psd`、`response`。`stats` 与 `intensity` 默认把 JSON 写到标准输出；不可用的指标写成 `null`，配套的 `*_estimated` 标志说明是否为积分估计；频谱与反应谱必须用 `-o` 指定 CSV，已有目标需 `--overwrite`。CSV 首行为 `# GMTools analysis 1`，次行为记录通道、物理量、单位、窗、分段、FFT 长度与方法的注释行；按 `#` 跳过注释即可用任意表格程序读取。计算始终使用完整样本，界面上的抽稀只影响显示。
 
 ## GUI
 
@@ -294,6 +296,8 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 第四阶段加入界面国际化、程序设置、转换预设与顺序批量转换。实施范围见[第四阶段开发文档](docs/6.GMTOOLS_PHASE4_DEVELOPMENT.md)，当前构建、运行与未完成项见[第四阶段验收记录](docs/validation/GMTOOLS_PHASE4_RESULTS.md)。
 
 第五阶段加入时域统计、强度指标、频谱与反应谱，以及 GUI 数据分析窗口和 `analyze` 命令；同时修复多通道发布、通道筛选、预设事务化等遗留问题。实施范围见[第五阶段开发文档](docs/7.GMTOOLS_PHASE5_DEVELOPMENT.md)，当前构建、运行与未完成项见[第五阶段验收记录](docs/validation/GMTOOLS_PHASE5_RESULTS.md)，算法来源与许可见[分析算法来源](docs/analysis_sources.md)。
+
+第六阶段恢复标准 miniSEED 的默认构建（源码回退、缓存与显式 SDK），补齐分析导出保护、强度指标分段可用性、PSD-only Welch、反应谱网格校验与取消检查点，并重写分析与绘图的范围约束、交互、抽稀与刻度。实施范围见[第六阶段开发文档](docs/8.GMTOOLS_PHASE6_DEVELOPMENT.md)，当前构建、运行与未完成项见[第六阶段验收记录](docs/validation/GMTOOLS_PHASE6_RESULTS.md)。
 
 ### 本地复核
 

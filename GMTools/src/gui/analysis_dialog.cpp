@@ -4,6 +4,7 @@
 #include "background_task.hpp"
 #include "core/detail.hpp"
 
+#include <QBuffer>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -25,6 +26,8 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <span>
+#include <system_error>
 #include <atomic>
 #include <cmath>
 
@@ -80,8 +83,8 @@ std::vector<CurveSeries> curve(const std::vector<double>& x, const std::vector<d
 
 }  // namespace
 
-AnalysisDialog::AnalysisDialog(std::shared_ptr<const ReadResult> parsed, std::size_t channel, QWidget* parent)
-    : QDialog(parent), parsed_(std::move(parsed)), channel_(channel) {
+AnalysisDialog::AnalysisDialog(FileData data, std::filesystem::path source, std::size_t channel, QWidget* parent)
+    : QDialog(parent), data_(std::move(data)), source_(std::move(source)), channel_(channel) {
     setWindowTitle(tr("Data analysis"));
     resize(1080, 780);
     build_ui();
@@ -103,7 +106,10 @@ void AnalysisDialog::build_ui() {
 
     tabs_ = new QTabWidget(this);
     root->addWidget(tabs_, 1);
-    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) { refresh_tab(); });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+        refresh_tab();
+        update_export_state();
+    });
 
     // Time history.
     {
@@ -134,7 +140,7 @@ void AnalysisDialog::build_ui() {
         spectrum_window_->addItem(tr("Hamming"), static_cast<int>(WindowType::Hamming));
         spectrum_window_->addItem(tr("Blackman"), static_cast<int>(WindowType::Blackman));
         remove_mean_ = new QCheckBox(tr("Remove mean"), page);
-        welch_ = new QCheckBox(tr("Welch segments"), page);
+        welch_note_ = new QLabel(tr("Welch segments (PSD only)"), page);
         segment_length_ = new QSpinBox(page);
         segment_length_->setRange(2, 1000000);
         segment_length_->setValue(4096);
@@ -155,7 +161,7 @@ void AnalysisDialog::build_ui() {
         controls->addWidget(new QLabel(tr("Window"), page));
         controls->addWidget(spectrum_window_);
         controls->addWidget(remove_mean_);
-        controls->addWidget(welch_);
+        controls->addWidget(welch_note_);
         controls->addWidget(new QLabel(tr("Segment"), page));
         controls->addWidget(segment_length_);
         controls->addWidget(new QLabel(tr("Overlap"), page));
@@ -180,22 +186,50 @@ void AnalysisDialog::build_ui() {
         layout->addWidget(spectrum_summary_);
         tabs_->addTab(page, tr("Spectrum"));
 
-        connect(spectrum_kind_, &QComboBox::currentIndexChanged, this, [this](int) {
-            const bool welch = spectrum_kind_->currentData().toInt() == static_cast<int>(SpectrumKind::Psd);
-            welch_->setChecked(welch);
-            if (welch)
-                remove_mean_->setChecked(true);
-            segment_length_->setEnabled(welch);
-            overlap_->setEnabled(welch);
+        // Only the PSD averages Welch segments; the other spectra are always
+        // computed on the full record. Switching the type applies its defaults
+        // and marks the previous result stale.
+        const auto apply_kind_defaults = [this] {
+            const bool psd = spectrum_kind_->currentData().toInt() == static_cast<int>(SpectrumKind::Psd);
+            QSignalBlocker window_block(spectrum_window_);
+            QSignalBlocker mean_block(remove_mean_);
+            spectrum_window_->setCurrentIndex(
+                spectrum_window_->findData(static_cast<int>(psd ? WindowType::Hann : WindowType::Rectangular)));
+            remove_mean_->setChecked(psd);
+            segment_length_->setEnabled(psd);
+            overlap_->setEnabled(psd);
+        };
+        apply_kind_defaults();
+        connect(spectrum_kind_, &QComboBox::currentIndexChanged, this, [this, apply_kind_defaults](int) {
+            apply_kind_defaults();
+            invalidate_spectrum();
         });
-        connect(welch_, &QCheckBox::toggled, this, [this](bool on) {
-            segment_length_->setEnabled(on);
-            overlap_->setEnabled(on);
-            if (on)
-                remove_mean_->setChecked(true);
+        for (QComboBox* box : {spectrum_window_}) {
+            connect(box, &QComboBox::currentIndexChanged, this, [this](int) { invalidate_spectrum(); });
+        }
+        for (QSpinBox* box : {segment_length_, nfft_}) {
+            connect(box, &QSpinBox::valueChanged, this, [this](int) { invalidate_spectrum(); });
+        }
+        connect(remove_mean_, &QCheckBox::toggled, this, [this](bool) { invalidate_spectrum(); });
+        connect(overlap_, &QDoubleSpinBox::valueChanged, this, [this](double) { invalidate_spectrum(); });
+        connect(log_x_, &QCheckBox::toggled, this, [this](bool on) {
+            spectrum_plot_->set_log_x(on);
+            if (on && !spectrum_plot_->log_x()) {
+                const QSignalBlocker block(log_x_);
+                log_x_->setChecked(false);
+                status_->setText(tr("A logarithmic frequency axis needs positive frequencies; "
+                                    "this spectrum includes zero frequency."));
+            }
         });
-        connect(log_x_, &QCheckBox::toggled, spectrum_plot_, &AnalysisPlot::set_log_x);
-        connect(log_y_, &QCheckBox::toggled, spectrum_plot_, &AnalysisPlot::set_log_y);
+        connect(log_y_, &QCheckBox::toggled, this, [this](bool on) {
+            spectrum_plot_->set_log_y(on);
+            if (on && !spectrum_plot_->log_y()) {
+                const QSignalBlocker block(log_y_);
+                log_y_->setChecked(false);
+                status_->setText(tr("A logarithmic value axis needs positive values; "
+                                    "this spectrum includes zero or negative values."));
+            }
+        });
         connect(spectrum_compute_, &QPushButton::clicked, this, &AnalysisDialog::compute_spectrum);
     }
 
@@ -254,36 +288,12 @@ void AnalysisDialog::build_ui() {
         tabs_->addTab(page, tr("Response spectrum"));
 
         connect(response_compute_, &QPushButton::clicked, this, &AnalysisDialog::compute_response);
-        connect(response_kind_, &QComboBox::currentIndexChanged, this, [this](int) {
-            if (!response_valid_)
-                return;
-            std::vector<double> values;
-            QString title;
-            switch (response_kind_->currentData().toInt()) {
-            case 0:
-                values = response_result_.sa;
-                title = tr("Sa (m/s²)");
-                break;
-            case 1:
-                values = response_result_.psa;
-                title = tr("PSA (m/s²)");
-                break;
-            case 2:
-                values = response_result_.sv;
-                title = tr("Sv (m/s)");
-                break;
-            case 3:
-                values = response_result_.psv;
-                title = tr("PSV (m/s)");
-                break;
-            default:
-                values = response_result_.sd;
-                title = tr("Sd (m)");
-                break;
-            }
-            response_plot_->set_axis_titles(tr("Period (s)"), title);
-            response_plot_->set_series(curve(response_result_.period_seconds, values));
-        });
+        connect(damping_, &QDoubleSpinBox::valueChanged, this, [this](double) { invalidate_response(); });
+        connect(period_min_, &QDoubleSpinBox::valueChanged, this, [this](double) { invalidate_response(); });
+        connect(period_max_, &QDoubleSpinBox::valueChanged, this, [this](double) { invalidate_response(); });
+        connect(period_step_, &QDoubleSpinBox::valueChanged, this, [this](double) { invalidate_response(); });
+        connect(response_kind_, &QComboBox::currentIndexChanged, this,
+                [this](int) { refresh_response_plot(); });
     }
 
     // Engineering parameters.
@@ -324,13 +334,16 @@ void AnalysisDialog::build_ui() {
     root->addWidget(status_);
 
     auto* buttons = new QDialogButtonBox(this);
-    auto* export_data_button = buttons->addButton(tr("Export data…"), QDialogButtonBox::ActionRole);
-    auto* export_image_button = buttons->addButton(tr("Save image…"), QDialogButtonBox::ActionRole);
+    export_button_ = buttons->addButton(tr("Export data…"), QDialogButtonBox::ActionRole);
+    image_button_ = buttons->addButton(tr("Save image…"), QDialogButtonBox::ActionRole);
+    cancel_button_ = buttons->addButton(tr("Cancel calculation"), QDialogButtonBox::ActionRole);
+    cancel_button_->setEnabled(false);
     buttons->addButton(QDialogButtonBox::Close);
     root->addWidget(buttons);
-    connect(export_data_button, &QPushButton::clicked, this, &AnalysisDialog::export_data);
-    connect(export_image_button, &QPushButton::clicked, this, &AnalysisDialog::save_image);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(export_button_, &QPushButton::clicked, this, &AnalysisDialog::export_data);
+    connect(image_button_, &QPushButton::clicked, this, &AnalysisDialog::save_image);
+    connect(cancel_button_, &QPushButton::clicked, this, &AnalysisDialog::request_cancel);
+    connect(buttons, &QDialogButtonBox::rejected, this, &AnalysisDialog::reject);
 
     last_directory_ = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
 }
@@ -338,7 +351,7 @@ void AnalysisDialog::build_ui() {
 void AnalysisDialog::populate_channels(std::size_t channel) {
     channels_->blockSignals(true);
     channels_->clear();
-    const auto& traces = parsed_->data.traces;
+    const auto& traces = data_.traces;
     for (std::size_t i = 0; i < traces.size(); ++i) {
         const auto& item = traces[i];
         QString label = QStringLiteral("%1 · %2 · %3").arg(channel_name(item, i), quantity_text(item.quantity),
@@ -354,11 +367,11 @@ void AnalysisDialog::populate_channels(std::size_t channel) {
 }
 
 const Trace& AnalysisDialog::trace() const {
-    return parsed_->data.traces[channel_];
+    return data_.traces[channel_];
 }
 
 void AnalysisDialog::channel_changed(int index) {
-    if (index < 0 || static_cast<std::size_t>(index) >= parsed_->data.traces.size())
+    if (index < 0 || static_cast<std::size_t>(index) >= data_.traces.size())
         return;
     channel_ = static_cast<std::size_t>(index);
     spectrum_valid_ = false;
@@ -400,6 +413,7 @@ void AnalysisDialog::refresh_time_history() {
         x[i] = dt > 0.0 ? static_cast<double>(i) * dt : static_cast<double>(i);
     time_plot_->set_axis_titles(dt > 0.0 ? tr("Elapsed time (s)") : tr("Sample index"),
                                 QString::fromStdString(std::string{name(item.unit)}));
+    time_plot_->set_minimum_spans(dt > 0.0 ? 5.0 * dt : 5.0, 0.0);
     time_plot_->set_series(curve(x, item.samples));
 
     double peak = 0.0;
@@ -432,7 +446,7 @@ void AnalysisDialog::refresh_summary() {
     if (!item.samples.empty())
         text += QStringLiteral(" · %1 samples").arg(item.samples.size());
     heading_->setText(text);
-    status_->setText(tr("%1 channels in this record").arg(parsed_->data.traces.size()));
+    status_->setText(tr("%1 channels in this record").arg(data_.traces.size()));
 }
 
 void AnalysisDialog::refresh_tab() {
@@ -450,10 +464,19 @@ void AnalysisDialog::set_busy(bool busy) {
     channels_->setEnabled(!busy);
     spectrum_kind_->setEnabled(!busy);
     spectrum_window_->setEnabled(!busy);
-    welch_->setEnabled(!busy);
-    segment_length_->setEnabled(!busy && welch_->isChecked());
-    overlap_->setEnabled(!busy && welch_->isChecked());
+    remove_mean_->setEnabled(!busy);
+    const bool psd = spectrum_kind_->currentData().toInt() == static_cast<int>(SpectrumKind::Psd);
+    segment_length_->setEnabled(!busy && psd);
+    overlap_->setEnabled(!busy && psd);
     nfft_->setEnabled(!busy);
+    response_kind_->setEnabled(!busy);
+    damping_->setEnabled(!busy);
+    period_min_->setEnabled(!busy);
+    period_max_->setEnabled(!busy);
+    period_step_->setEnabled(!busy);
+    integration_->setEnabled(!busy);
+    cancel_button_->setEnabled(busy);
+    update_export_state();
 }
 
 void AnalysisDialog::show_diagnostics(const Diagnostics& diagnostics) {
@@ -475,7 +498,7 @@ void AnalysisDialog::compute_spectrum() {
     SpectrumOptions options;
     options.kind = static_cast<SpectrumKind>(spectrum_kind_->currentData().toInt());
     options.window = static_cast<WindowType>(spectrum_window_->currentData().toInt());
-    const bool welch = welch_->isChecked() || options.kind == SpectrumKind::Psd;
+    const bool welch = options.kind == SpectrumKind::Psd;
     options.welch = welch;
     options.remove_mean = remove_mean_->isChecked();
     options.segment_length = static_cast<std::size_t>(segment_length_->value());
@@ -490,6 +513,7 @@ void AnalysisDialog::compute_spectrum() {
     cancel_ = std::make_shared<std::atomic<bool>>(false);
     const auto cancel = cancel_;
     options.stop = [cancel] { return cancel->load(); };
+    const unsigned generation = ++generation_;
     set_busy(true);
     status_->setStyleSheet(QString());
     status_->setText(tr("Computing the spectrum…"));
@@ -500,8 +524,14 @@ void AnalysisDialog::compute_spectrum() {
             Spectrum spectrum = calculate_spectrum(copy, options, diagnostics);
             return std::pair<Spectrum, Diagnostics>{std::move(spectrum), std::move(diagnostics)};
         },
-        [this](const TaskResult<std::pair<Spectrum, Diagnostics>>& result) {
+        [this, generation](const TaskResult<std::pair<Spectrum, Diagnostics>>& result) {
+            if (generation != generation_)
+                return;  // a newer request superseded this one
             set_busy(false);
+            if (closing_) {
+                QDialog::reject();
+                return;
+            }
             if (!result.error.isEmpty()) {
                 status_->setText(result.error);
                 return;
@@ -512,12 +542,17 @@ void AnalysisDialog::compute_spectrum() {
             if (has_errors(diagnostics) || !spectrum.available) {
                 spectrum_valid_ = false;
                 spectrum_plot_->set_series({});
+                spectrum_summary_->clear();
+                update_export_state();
                 return;
             }
             spectrum_result_ = spectrum;
             spectrum_valid_ = true;
             spectrum_plot_->set_axis_titles(tr("Frequency (Hz)"), QString::fromStdString(spectrum.unit_text));
+            if (spectrum.frequency_hz.size() > 1)
+                spectrum_plot_->set_minimum_spans(5.0 * (spectrum.frequency_hz[1] - spectrum.frequency_hz[0]), 0.0);
             spectrum_plot_->set_series(curve(spectrum.frequency_hz, spectrum.value));
+            update_export_state();
             spectrum_summary_->setText(
                 tr("%1 samples · %2 segments · window: %3 · %4 Hz resolution · peak %5 Hz")
                     .arg(spectrum.samples)
@@ -542,6 +577,7 @@ void AnalysisDialog::compute_response() {
     cancel_ = std::make_shared<std::atomic<bool>>(false);
     const auto cancel = cancel_;
     options.stop = [cancel] { return cancel->load(); };
+    const unsigned generation = ++generation_;
     set_busy(true);
     status_->setStyleSheet(QString());
     status_->setText(tr("Computing the response spectrum…"));
@@ -552,8 +588,14 @@ void AnalysisDialog::compute_response() {
             ResponseSpectrum spectrum = calculate_response_spectrum(copy, options, diagnostics);
             return std::pair<ResponseSpectrum, Diagnostics>{std::move(spectrum), std::move(diagnostics)};
         },
-        [this](const TaskResult<std::pair<ResponseSpectrum, Diagnostics>>& result) {
+        [this, generation](const TaskResult<std::pair<ResponseSpectrum, Diagnostics>>& result) {
+            if (generation != generation_)
+                return;
             set_busy(false);
+            if (closing_) {
+                QDialog::reject();
+                return;
+            }
             if (!result.error.isEmpty()) {
                 status_->setText(result.error);
                 return;
@@ -564,6 +606,8 @@ void AnalysisDialog::compute_response() {
             if (has_errors(diagnostics) || !spectrum.available) {
                 response_valid_ = false;
                 response_plot_->set_series({});
+                response_summary_->clear();
+                update_export_state();
                 return;
             }
             response_result_ = spectrum;
@@ -573,8 +617,10 @@ void AnalysisDialog::compute_response() {
                                            .arg(number(spectrum.damping_ratio * 100.0))
                                            .arg(spectrum.samples)
                                            .arg(QString::fromStdString(std::string{name(spectrum.source_unit)})));
-            response_plot_->set_axis_titles(tr("Period (s)"), tr("Sa (m/s²)"));
-            response_plot_->set_series(curve(spectrum.period_seconds, spectrum.sa));
+            if (spectrum.period_seconds.size() > 1)
+                response_plot_->set_minimum_spans(
+                    5.0 * (spectrum.period_seconds[1] - spectrum.period_seconds[0]), 0.0);
+            refresh_response_plot();
             if (diagnostics.empty())
                 status_->setText(tr("Response spectrum ready."));
         });
@@ -627,23 +673,24 @@ void AnalysisDialog::compute_parameters() {
         show_diagnostics(statistics_diagnostics);
     }
 
-    const auto scheme = static_cast<IntegrationScheme>(integration_->currentData().toInt());
-    const QString suffix = scheme == IntegrationScheme::None ? QString() : tr(" (estimated by integration)");
+    const QString estimated = tr(" (estimated by integration)");
     const auto value_or = [](const std::optional<double>& value, const QString& unit) {
         if (!value)
             return QCoreApplication::translate("gmtools::gui::AnalysisDialog", "unavailable");
         return QStringLiteral("%1 %2").arg(number(*value), unit).trimmed();
     };
     if (intensity_valid_) {
-        add(tr("PGA") + suffix, value_or(intensity_.pga, QStringLiteral("m/s²")));
-        add(tr("PGV") + suffix, value_or(intensity_.pgv, QStringLiteral("m/s")));
-        add(tr("PGD") + suffix, value_or(intensity_.pgd, QStringLiteral("m")));
-        add(tr("CAV") + suffix, value_or(intensity_.cav, QStringLiteral("m/s")));
+        add(tr("PGA"), value_or(intensity_.pga, QStringLiteral("m/s²")));
+        add(tr("PGV") + (intensity_.pgv_estimated ? estimated : QString()), value_or(intensity_.pgv, QStringLiteral("m/s")));
+        add(tr("PGD") + (intensity_.pgd_estimated ? estimated : QString()), value_or(intensity_.pgd, QStringLiteral("m")));
+        add(tr("CAV"), value_or(intensity_.cav, QStringLiteral("m/s")));
         add(tr("Arias intensity"), value_or(intensity_.arias_intensity, QStringLiteral("m/s")));
         add(tr("Significant duration D5-75"), value_or(intensity_.significant_duration_5_75, QStringLiteral("s")));
         add(tr("Significant duration D5-95"), value_or(intensity_.significant_duration_5_95, QStringLiteral("s")));
     } else {
         add(tr("PGA"), value_or(intensity_.pga, QStringLiteral("m/s²")));
+        add(tr("PGV") + estimated, value_or(intensity_.pgv, QStringLiteral("m/s")));
+        add(tr("PGD") + estimated, value_or(intensity_.pgd, QStringLiteral("m")));
     }
 
     QString note;
@@ -657,6 +704,22 @@ void AnalysisDialog::compute_parameters() {
     parameters_note_->setText(note);
     if (intensity_valid_ && statistics_valid_)
         status_->setText(tr("Parameters ready."));
+    update_export_state();
+}
+
+bool AnalysisDialog::confirm_target(const QString& path, bool& overwrite) {
+    const auto target = gmtools::path_from_utf8(path.toStdString());
+    if (detail::same_location(target, source_)) {
+        QMessageBox::warning(this, tr("Cannot export here"),
+                             tr("The analysis source file cannot be replaced by an export."));
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::exists(target, ec))
+        return true;
+    overwrite = QMessageBox::question(this, tr("Replace file"), tr("The file already exists. Replace it?")) ==
+                QMessageBox::Yes;
+    return overwrite;
 }
 
 void AnalysisDialog::export_data() {
@@ -691,8 +754,12 @@ void AnalysisDialog::export_data() {
         QMessageBox::question(this, tr("Replace file"), tr("The file already exists. Replace it?")) !=
             QMessageBox::Yes)
         return;
+    bool overwrite = false;
+    if (!confirm_target(path, overwrite))
+        return;
     Diagnostics diagnostics;
-    detail::save_text_file(gmtools::path_from_utf8(path.toStdString()), text.toStdString(), true, {}, diagnostics);
+    detail::save_text_file(gmtools::path_from_utf8(path.toStdString()), text.toStdString(), overwrite, source_,
+                           diagnostics);
     for (const auto& diagnostic : diagnostics) {
         if (diagnostic.severity == Severity::Error) {
             QMessageBox::warning(this, tr("Cannot export data"), QString::fromStdString(describe(diagnostic)));
@@ -731,20 +798,111 @@ void AnalysisDialog::save_image() {
         QMessageBox::question(this, tr("Replace file"), tr("The file already exists. Replace it?")) !=
             QMessageBox::Yes)
         return;
-    if (!plot->grab().save(path)) {
-        QMessageBox::warning(this, tr("Cannot save image"), tr("The image could not be written to %1").arg(path));
+    bool overwrite = false;
+    if (!confirm_target(path, overwrite))
         return;
+    QByteArray encoded;
+    QBuffer buffer(&encoded);
+    buffer.open(QIODevice::WriteOnly);
+    if (!plot->grab().save(&buffer, "PNG")) {
+        QMessageBox::warning(this, tr("Cannot save image"), tr("The image could not be encoded."));
+        return;
+    }
+    Diagnostics diagnostics;
+    detail::save_bytes_file(gmtools::path_from_utf8(path.toStdString()),
+                            std::as_bytes(std::span<const char>{encoded.constData(),
+                                                               static_cast<std::size_t>(encoded.size())}),
+                            overwrite, source_, diagnostics);
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.severity == Severity::Error) {
+            QMessageBox::warning(this, tr("Cannot save image"), QString::fromStdString(describe(diagnostic)));
+            return;
+        }
     }
     status_->setText(tr("Saved %1").arg(path));
 }
 
 void AnalysisDialog::reject() {
     if (busy_) {
-        QMessageBox::information(this, tr("Analysis running"),
-                                 tr("Wait for the current calculation or cancel it before closing."));
+        closing_ = true;
+        request_cancel();
+        status_->setText(tr("Cancelling the calculation before closing…"));
         return;
     }
     QDialog::reject();
+}
+
+void AnalysisDialog::request_cancel() {
+    if (!busy_ || !cancel_)
+        return;
+    cancel_->store(true);
+    cancel_button_->setEnabled(false);
+    status_->setStyleSheet(QString());
+    status_->setText(tr("Cancelling…"));
+}
+
+void AnalysisDialog::invalidate_spectrum() {
+    if (!spectrum_valid_)
+        return;
+    spectrum_valid_ = false;
+    spectrum_plot_->set_series({});
+    spectrum_summary_->setText(tr("Parameters changed; compute the spectrum again."));
+    status_->setStyleSheet(QString());
+    status_->setText(tr("Parameters changed; compute the spectrum again."));
+    update_export_state();
+}
+
+void AnalysisDialog::invalidate_response() {
+    if (!response_valid_)
+        return;
+    response_valid_ = false;
+    response_plot_->set_series({});
+    response_summary_->setText(tr("Parameters changed; compute the response spectrum again."));
+    status_->setStyleSheet(QString());
+    status_->setText(tr("Parameters changed; compute the response spectrum again."));
+    update_export_state();
+}
+
+void AnalysisDialog::refresh_response_plot() {
+    if (!response_valid_ || response_result_.period_seconds.empty())
+        return;
+    const int kind = response_kind_->currentData().toInt();
+    const std::vector<double>* values = &response_result_.sa;
+    QString title = tr("Sa (m/s²)");
+    switch (kind) {
+    case 1:
+        values = &response_result_.psa;
+        title = tr("PSA (m/s²)");
+        break;
+    case 2:
+        values = &response_result_.sv;
+        title = tr("Sv (m/s)");
+        break;
+    case 3:
+        values = &response_result_.psv;
+        title = tr("PSV (m/s)");
+        break;
+    case 4:
+        values = &response_result_.sd;
+        title = tr("Sd (m)");
+        break;
+    default:
+        title = tr("Sa (m/s²)");
+        break;
+    }
+    response_plot_->set_axis_titles(tr("Period (s)"), title);
+    response_plot_->set_series(curve(response_result_.period_seconds, *values));
+}
+
+void AnalysisDialog::update_export_state() {
+    const Tab tab = current_tab();
+    const bool available = !busy_ && ((tab == Tab::Spectrum && spectrum_valid_) ||
+                                      (tab == Tab::Response && response_valid_) ||
+                                      (tab == Tab::Parameters && (statistics_valid_ || intensity_valid_)));
+    if (export_button_)
+        export_button_->setEnabled(available);
+    if (image_button_)
+        image_button_->setEnabled(!busy_ && (tab != Tab::Parameters));
 }
 
 }  // namespace gmtools::gui

@@ -136,7 +136,8 @@ std::string intensity_json(const Trace& trace, const IntensityMeasures& measures
     value["pga"] = optional(measures.pga);
     value["pgv"] = optional(measures.pgv);
     value["pgd"] = optional(measures.pgd);
-    value["pgv_pgd_estimated"] = measures.integrated;
+    value["pgv_estimated"] = measures.pgv_estimated;
+    value["pgd_estimated"] = measures.pgd_estimated;
     value["cav"] = optional(measures.cav);
     value["arias_intensity"] = optional(measures.arias_intensity);
     value["significant_duration_5_75"] = optional(measures.significant_duration_5_75);

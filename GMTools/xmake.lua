@@ -18,9 +18,9 @@ option("build_gui")
 option_end()
 
 option("enable_mseed")
-    set_default(false)
+    set_default(true)
     set_showmenu(true)
-    set_description("Enable the experimental libmseed 3 adapter")
+    set_description("Build the standard miniSEED 2/3 adapter with libmseed 3 (disable for a minimal build)")
 option_end()
 
 option("mseed_sdk")
@@ -30,15 +30,27 @@ option_end()
 
 add_requires("nlohmann_json >=3.10.0 <4.0.0")
 
--- libmseed is supplied by the user, as in the previous build. A specified SDK
--- is authoritative; do not silently fall back to a different system library.
+-- Standard miniSEED support uses libmseed 3. An explicit --mseed_sdk wins.
+-- Otherwise a matching system package is used when available, and only then
+-- does xmake fetch and build the pinned v3.5.3 source archive.
 if has_config("enable_mseed") then
     package("libmseed")
         set_kind("library")
-        set_description("Installed EarthScope libmseed 3")
+        set_description("EarthScope libmseed 3, standard miniSEED 2/3 codec")
+        set_homepage("https://github.com/EarthScope/libmseed")
         set_license("Apache-2.0")
         add_configs("sdk", {description = "Installation prefix", type = "string"})
-        on_fetch(function (package, opt)
+        add_urls("https://github.com/EarthScope/libmseed/archive/refs/tags/v$(version).tar.gz",
+                 "https://github.com/EarthScope/libmseed.git")
+        -- v3.5.3 tag, commit 2d34a80a2edd8ea8c1adc3169726fb6f8e0c2578
+        add_versions("3.5.3", "1173bf3bcdb16a94b3d360d46ab4b3b7f2e22733a894babd625e9671d7cd9278")
+        add_links("mseed")
+        if is_plat("linux", "bsd", "macosx") then
+            add_syslinks("m")
+        elseif is_plat("windows") then
+            add_syslinks("ws2_32")
+        end
+        on_fetch("linux", "macosx", "bsd", "windows", function (package, opt)
             if not opt.system then
                 return
             end
@@ -58,21 +70,78 @@ if has_config("enable_mseed") then
                           version = version}
             else
                 result = package:find_package("pkgconfig::mseed")
-                assert(result, "libmseed not found; set --mseed_sdk=/path/to/libmseed or expose mseed.pc via PKG_CONFIG_PATH")
+                if not result then
+                    -- Not installed system-wide: let xmake build the pinned archive.
+                    return nil
+                end
             end
             assert(result.version and semver.satisfies(result.version, ">=3.5.3 <4.0.0"),
                    "libmseed 3.5.3 or newer 3.x is required (found " .. (result.version or "unknown") .. ")")
-            if package:is_plat("linux", "macosx", "bsd") then
-                result.syslinks = table.join(result.syslinks or {}, "m")
-            end
             return result
         end)
+        on_install(function (package)
+            local configs = {
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DBUILD_SHARED_LIBS=OFF",
+                "-DBUILD_STATIC_LIBS=ON",
+                "-DBUILD_EXAMPLES=OFF",
+                "-DBUILD_TESTS=OFF",
+                "-DLIBMSEED_URL=OFF"
+            }
+            if package:is_plat("windows") then
+                table.join2(configs, {"-DCMAKE_C_FLAGS=/D_CRT_SECURE_NO_WARNINGS"})
+            end
+            import("package.tools.cmake").install(package, configs)
+        end)
+        on_test(function (package)
+            assert(package:has_cfuncs("msr3_parse", {includes = "libmseed.h"}))
+        end)
     package_end()
-    local sdk = get_config("mseed_sdk") or nil
+
+    local sdk = get_config("mseed_sdk")
     if sdk then
         sdk = path.absolute(sdk, os.projectdir())
+        add_requires("libmseed >=3.5.3 <4.0.0", {system = true, configs = {sdk = sdk}})
+    else
+        -- Prefer a matching system installation: a pkg-config file plus a
+        -- header whose LIBMSEED_VERSION is inside the supported range.
+        local system_mseed = false
+        if not is_plat("windows") then
+            local function at_least_3_5_3(text)
+                local major, minor, patch = (text or ""):match("(%d+)%.(%d+)%.(%d+)")
+                if not major then return false end
+                major, minor, patch = tonumber(major), tonumber(minor), tonumber(patch)
+                if major ~= 3 then return major > 3 and major < 4 end
+                if minor ~= 5 then return minor > 5 end
+                return patch >= 3
+            end
+            local prefixes = {}
+            local pcpath = os.getenv("PKG_CONFIG_PATH")
+            if pcpath then
+                for dir in pcpath:gmatch("[^:]+") do
+                    table.insert(prefixes, path.directory(path.directory(dir)))
+                end
+            end
+            table.join2(prefixes, {"/usr", "/usr/local", "/opt/homebrew"})
+            for _, prefix in ipairs(prefixes) do
+                local header = path.join(prefix, "include", "libmseed.h")
+                if os.isfile(header) then
+                    local text = io.readfile(header) or ""
+                    local version = text:match('#define%s+LIBMSEED_VERSION%s+"([^"]+)"')
+                    if at_least_3_5_3(version) then
+                        system_mseed = true
+                        break
+                    end
+                end
+            end
+        end
+        print("[gmtools] system libmseed detected:", system_mseed)
+        if system_mseed then
+            add_requires("libmseed >=3.5.3 <4.0.0", {system = true})
+        else
+            add_requires("libmseed >=3.5.3 <4.0.0")
+        end
     end
-    add_requires("libmseed >=3.5.3 <4.0.0", {system = true, configs = {sdk = sdk}})
 end
 
 add_requires("eigen >=3.3", {system = true})
@@ -121,7 +190,8 @@ if has_config("build_gui") then
                   "src/gui/plot.cpp", "src/gui/theme.cpp", "src/gui/ui_helpers.cpp",
                   "src/gui/localization.cpp", "src/gui/settings.cpp", "src/gui/settings_dialog.cpp",
                   "src/gui/preset_store.cpp", "src/gui/preset_dialog.cpp", "src/gui/batch_dialog.cpp",
-                  "src/gui/analysis_plot.cpp", "src/gui/analysis_dialog.cpp")
+                  "src/gui/analysis_plot.cpp", "src/gui/analysis_dialog.cpp",
+                  "src/gui/plot_range.cpp", "src/gui/plot_points.cpp")
         add_files("src/gui/*.hpp")
         after_build(function (target)
             import("lib.detect.find_program")

@@ -1,6 +1,6 @@
 # 分析算法来源与许可
 
-本文件记录第五阶段（时域统计、强度指标、频谱与反应谱）的实现来源。结论先行：所有数值算法均按公开公式与参考实现的行为**重新编写**，没有复制 REST 或 MSL 的源码；参考只用于确认定义、归一化方式、边界条件和数值容差。
+本文件记录第五阶段（时域统计、强度指标、频谱与反应谱）与第六阶段（绘图范围与交互）的实现来源。结论先行：所有数值算法均按公开公式与参考实现的行为**重新编写**，没有复制 REST 或 MSL 的源码；参考只用于确认定义、归一化方式、边界条件和数值容差。
 
 ## 参考版本
 
@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | REST | <https://github.com/FeiyueDong/REST> | `ff483351ceabd68ef60a92866c73b44a8f6ced8b` | `src/rest_algorithm/intensity_measures/intensity_measures/intensity_measures.hpp`、`src/rest_algorithm/preprocess/internal/signal_processing.cpp/.hpp`、`src/rest_dynamics/src/response/response_spectrum.cpp`、`src/rest_dynamics/src/response/spectrum_foh.cpp`、`src/internal/response/spectrum_foh.hpp`、`include/rest_dynamics/response/response_spectrum.hpp` |
 | MSL | <https://github.com/FeiyueDong/MSL> | `03513d44e9c185597589534569aac6ce27ad290a` | `include/msl/signal/fft.hpp`、`include/msl/signal/power_spectral_density.hpp`、`include/msl/signal/window.hpp`、`include/msl/integral/trapz.hpp`、`include/msl/signal/detrend.hpp` |
-| REST GUI | 同上 | 同上 | `src/rest_gui/visualization/` 的坐标刻度、抽稀与交互取舍（仅界面经验，未使用其代码） |
+| REST GUI | <https://github.com/FeiyueDong/REST_GUI> | `75c6d91254cc5af87838570dee0017e17bea8807` | `src/rest_gui/visualization/` 的 `channel_plot.*`、`result_xy_plot.*`、`plot_points.*`、`plot_style.*`：坐标范围约束、刻度密度、抽稀保留极值与光标读数（仅界面经验，未使用其代码） |
 
 ## 参考到的定义与约定
 
@@ -26,6 +26,7 @@
 - 不使用 REST 的异常层级、多通道求解器、结构模型或结果容器；Core 只处理单条 `Trace`。
 - 不使用 MSL 的矩阵封装；FFT 直接调用 Eigen 的 `unsupported/Eigen/FFT`（内置 kissfft 后端，正向不缩放、逆向乘 `1/n`）。
 - 所有输入校验、单位换算、诊断文本、结果结构与序列化均为本项目代码。
+- 第六阶段的绘图范围模型（完整范围 / 视域 / 最小跨度 / 对数空间约束）、交互键位与抽稀策略，按 REST GUI 的行为重新实现为 `src/gui/plot_range.*`、`src/gui/plot_points.*` 与 `src/gui/analysis_plot.*`；未复制其 GPL 实现、样式表或资源。
 - FOH 系数经过独立的 RK4 参考程序逐项核对（相对误差约 `1e-16`）；Welch 单边 PSD 与 NumPy/SciPy 的同参数结果逐点比对（最大相对差 `3.2e-14`）。
 
 ## 许可结论

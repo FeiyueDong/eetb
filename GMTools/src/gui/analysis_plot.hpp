@@ -1,8 +1,14 @@
 #pragma once
 
+#include "plot_range.hpp"
+
+#include <QPointF>
 #include <QWidget>
 
 #include <vector>
+
+class QMouseEvent;
+class QWheelEvent;
 
 namespace gmtools::gui {
 
@@ -13,9 +19,10 @@ struct CurveSeries {
     std::vector<double> y;
 };
 
-// A reusable, dependency-free 2D curve widget: linear or logarithmic axes,
-// wheel zoom around the cursor, drag to pan, double-click to restore the full
-// range, and a nearest-sample readout.
+// A reusable 2D curve widget built on plain QPainter. Axis limits, zoom and
+// pan are handled by AxisView so every plot shares the same constraints:
+// the view can never invert, never shrink below the configured minimum span
+// and never leave the complete data range.
 class AnalysisPlot final : public QWidget {
     Q_OBJECT
 public:
@@ -25,10 +32,14 @@ public:
     void set_axis_titles(QString x_title, QString y_title);
     void set_log_x(bool enabled);
     void set_log_y(bool enabled);
-    bool log_x() const { return log_x_; }
-    bool log_y() const { return log_y_; }
+    bool log_x() const { return x_axis_.logarithmic; }
+    bool log_y() const { return y_axis_.logarithmic; }
     void set_empty_text(QString text);
+    // Minimum visible spans; call after set_series. Zero keeps the default.
+    void set_minimum_spans(double x_span, double y_span);
     void reset_view();
+    void reset_x();
+    void reset_y();
 
     QSize minimumSizeHint() const override { return {480, 260}; }
 
@@ -42,40 +53,36 @@ protected:
     void leaveEvent(QEvent*) override;
 
 private:
-    struct Bounds {
-        double min{};
-        double max{};
-    };
-    struct Point {
-        double x{};
-        double y{};
+    struct Margin {
+        double left{};
+        double top{};
+        double right{};
+        double bottom{};
     };
 
+    Margin compute_margin() const;
     QRectF plot_rect() const;
     double to_pixel_x(double value, const QRectF& rect) const;
     double to_pixel_y(double value, const QRectF& rect) const;
     double from_pixel_x(double pixel, const QRectF& rect) const;
     double from_pixel_y(double pixel, const QRectF& rect) const;
-    void data_range(Bounds& x, Bounds& y) const;
+    void update_ranges();
     void draw_series(QPainter&, const QRectF& rect);
     void draw_axes(QPainter&, const QRectF& rect);
     void draw_readout(QPainter&, const QRectF& rect);
+    void handle_wheel(QWheelEvent*);
 
     std::vector<CurveSeries> series_;
+    AxisView x_axis_;
+    AxisView y_axis_;
     QString x_title_;
     QString y_title_;
     QString empty_text_;
-    bool log_x_{};
-    bool log_y_{};
-    Bounds x_range_{0.0, 1.0};
-    Bounds y_range_{0.0, 1.0};
-    bool full_view_{true};
     bool dragging_{};
+    bool drag_both_{};
     QPoint drag_start_;
-    Bounds drag_x_{};
-    Bounds drag_y_{};
     QPoint cursor_{-1, -1};
     bool cursor_inside_{};
 };
 
-} // namespace gmtools::gui
+}  // namespace gmtools::gui

@@ -71,30 +71,8 @@ IntensityMeasures calculate_intensity(const Trace& trace, const IntensityOptions
     IntensityMeasures result;
     result.source_unit = trace.unit;
     result.scheme = options.integration;
-    result.integrated = options.integration != IntegrationScheme::None;
     if (trace.samples.empty()) {
         detail::error(diagnostics, trace.name, "an empty trace has no intensity measures");
-        return result;
-    }
-    if (trace.quantity != Quantity::Acceleration) {
-        detail::error(diagnostics, trace.name,
-                      "intensity measures require acceleration samples; the channel quantity is " +
-                          std::string{name(trace.quantity)});
-        return result;
-    }
-    const auto factor = unit_factor(trace.unit, Unit::Mps2);
-    if (!factor || !(*factor > 0.0) || !std::isfinite(*factor)) {
-        detail::error(diagnostics, trace.name,
-                      "intensity measures need a known acceleration unit; the channel unit is " +
-                          std::string{name(trace.unit)});
-        return result;
-    }
-    if (!trace.dt_seconds || !std::isfinite(*trace.dt_seconds) || *trace.dt_seconds <= 0) {
-        detail::error(diagnostics, trace.name, "intensity measures need a positive sampling interval");
-        return result;
-    }
-    if (trace.samples.size() < 2) {
-        detail::error(diagnostics, trace.name, "intensity measures need at least two samples");
         return result;
     }
     for (std::size_t i = 0; i < trace.samples.size(); ++i) {
@@ -104,67 +82,140 @@ IntensityMeasures calculate_intensity(const Trace& trace, const IntensityOptions
             return result;
         }
     }
-    const double dt = *trace.dt_seconds;
-    std::vector<double> acceleration(trace.samples.size());
-    for (std::size_t i = 0; i < trace.samples.size(); ++i)
-        acceleration[i] = trace.samples[i] * *factor;
 
-    double pga = 0.0;
-    std::size_t peak = 0;
-    std::vector<double> absolute(acceleration.size());
-    for (std::size_t i = 0; i < acceleration.size(); ++i) {
-        absolute[i] = std::abs(acceleration[i]);
-        if (absolute[i] > pga) {
-            pga = absolute[i];
-            peak = i;
-        }
-    }
-    result.pga = pga;
-    result.peak_index = peak;
-    result.peak_time_seconds = static_cast<double>(peak) * dt;
-
-    std::vector<double> squared(acceleration.size());
-    for (std::size_t i = 0; i < acceleration.size(); ++i)
-        squared[i] = acceleration[i] * acceleration[i];
-    const auto energy = trapezoid(squared, dt);
-    const double total_energy = energy.back();
-    result.cav = trapezoid(absolute, dt).back();
-    result.arias_intensity = total_energy > 0.0 ? 3.14159265358979323846 / (2.0 * gravity) * total_energy : 0.0;
-    result.cumulative_energy.resize(energy.size());
-    if (total_energy > 0.0)
-        for (std::size_t i = 0; i < energy.size(); ++i)
-            result.cumulative_energy[i] = energy[i] / total_energy;
-
-    if (total_energy > 0.0) {
-        const auto start_5 = crossing_time(energy, 0.05 * total_energy, dt);
-        const auto start_75 = crossing_time(energy, 0.75 * total_energy, dt);
-        const auto end_75 = crossing_time(energy, 0.95 * total_energy, dt);
-        if (start_5 && end_75)
-            result.significant_duration_5_95 = *end_75 - *start_5;
-        if (start_5 && start_75)
-            result.significant_duration_5_75 = *start_75 - *start_5;
-    } else {
+    Unit si_unit = Unit::Unknown;
+    switch (trace.quantity) {
+    case Quantity::Acceleration:
+        si_unit = Unit::Mps2;
+        break;
+    case Quantity::Velocity:
+        si_unit = Unit::Mps;
+        break;
+    case Quantity::Displacement:
+        si_unit = Unit::M;
+        break;
+    default:
         detail::warn(diagnostics, trace.name,
-                     "the record has zero acceleration energy; significant durations are unavailable");
+                     "intensity measures need acceleration, velocity or displacement samples; the channel quantity is " +
+                         std::string{name(trace.quantity)});
+        return result;
+    }
+    const auto factor = unit_factor(trace.unit, si_unit);
+    if (!factor || !(*factor > 0.0) || !std::isfinite(*factor)) {
+        detail::error(diagnostics, trace.name,
+                      "intensity measures need a known engineering unit; the channel unit is " +
+                          std::string{name(trace.unit)});
+        return result;
     }
 
-    if (options.integration != IntegrationScheme::None) {
-        result.velocity_time = trapezoid(acceleration, dt);
-        if (options.integration == IntegrationScheme::TrapezoidDetrend)
-            remove_linear_trend(result.velocity_time, dt);
-        result.displacement_time = trapezoid(result.velocity_time, dt);
-        if (options.integration == IntegrationScheme::TrapezoidDetrend)
-            remove_linear_trend(result.displacement_time, dt);
-        double pgv = 0.0;
-        double pgd = 0.0;
-        for (std::size_t i = 0; i < result.velocity_time.size(); ++i) {
-            pgv = std::max(pgv, std::abs(result.velocity_time[i]));
-            pgd = std::max(pgd, std::abs(result.displacement_time[i]));
+    const bool has_time = trace.dt_seconds && std::isfinite(*trace.dt_seconds) && *trace.dt_seconds > 0.0;
+    const double dt = has_time ? *trace.dt_seconds : 0.0;
+    const bool can_integrate = has_time && trace.samples.size() >= 2;
+
+    std::vector<double> data(trace.samples.size());
+    for (std::size_t i = 0; i < data.size(); ++i)
+        data[i] = trace.samples[i] * *factor;
+
+    auto peak_of = [](const std::vector<double>& values, double& peak, std::size_t& index) {
+        peak = 0.0;
+        index = 0;
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            const double magnitude = std::abs(values[i]);
+            if (magnitude > peak) {
+                peak = magnitude;
+                index = i;
+            }
         }
-        result.pgv = pgv;
-        result.pgd = pgd;
+    };
+
+    if (trace.quantity == Quantity::Acceleration) {
+        peak_of(data, result.pga.emplace(0.0), result.peak_index.emplace(0));
+        if (has_time)
+            result.peak_time_seconds = static_cast<double>(*result.peak_index) * dt;
+
+        if (can_integrate) {
+            std::vector<double> absolute(data.size());
+            std::vector<double> squared(data.size());
+            for (std::size_t i = 0; i < data.size(); ++i) {
+                absolute[i] = std::abs(data[i]);
+                squared[i] = data[i] * data[i];
+            }
+            const auto energy = trapezoid(squared, dt);
+            const double total_energy = energy.back();
+            result.cav = trapezoid(absolute, dt).back();
+            result.arias_intensity =
+                total_energy > 0.0 ? 3.14159265358979323846 / (2.0 * gravity) * total_energy : 0.0;
+            result.cumulative_energy.resize(energy.size());
+            if (total_energy > 0.0) {
+                for (std::size_t i = 0; i < energy.size(); ++i)
+                    result.cumulative_energy[i] = energy[i] / total_energy;
+                const auto start_5 = crossing_time(energy, 0.05 * total_energy, dt);
+                const auto start_75 = crossing_time(energy, 0.75 * total_energy, dt);
+                const auto end_75 = crossing_time(energy, 0.95 * total_energy, dt);
+                if (start_5 && end_75)
+                    result.significant_duration_5_95 = *end_75 - *start_5;
+                if (start_5 && start_75)
+                    result.significant_duration_5_75 = *start_75 - *start_5;
+            } else {
+                detail::warn(diagnostics, trace.name,
+                             "the record has zero acceleration energy; significant durations are unavailable");
+            }
+        }
+
+        if (options.integration != IntegrationScheme::None) {
+            if (!can_integrate) {
+                detail::warn(diagnostics, trace.name,
+                             "integration needs a positive sampling interval and at least two samples; peaks are "
+                             "reported without integration");
+            } else {
+                result.velocity_time = trapezoid(data, dt);
+                if (options.integration == IntegrationScheme::TrapezoidDetrend)
+                    remove_linear_trend(result.velocity_time, dt);
+                result.displacement_time = trapezoid(result.velocity_time, dt);
+                if (options.integration == IntegrationScheme::TrapezoidDetrend)
+                    remove_linear_trend(result.displacement_time, dt);
+                double value = 0.0;
+                std::size_t index = 0;
+                peak_of(result.velocity_time, value, index);
+                result.pgv = value;
+                result.pgv_estimated = true;
+                peak_of(result.displacement_time, value, index);
+                result.pgd = value;
+                result.pgd_estimated = true;
+                result.integrated = true;
+            }
+        }
+    } else if (trace.quantity == Quantity::Velocity) {
+        peak_of(data, result.pgv.emplace(0.0), result.peak_index.emplace(0));
+        if (has_time)
+            result.peak_time_seconds = static_cast<double>(*result.peak_index) * dt;
+        if (options.integration != IntegrationScheme::None) {
+            if (!can_integrate) {
+                detail::warn(diagnostics, trace.name,
+                             "integration needs a positive sampling interval and at least two samples; peaks are "
+                             "reported without integration");
+            } else {
+                result.displacement_time = trapezoid(data, dt);
+                if (options.integration == IntegrationScheme::TrapezoidDetrend)
+                    remove_linear_trend(result.displacement_time, dt);
+                double value = 0.0;
+                std::size_t index = 0;
+                peak_of(result.displacement_time, value, index);
+                result.pgd = value;
+                result.pgd_estimated = true;
+                result.integrated = true;
+            }
+        }
+    } else {
+        peak_of(data, result.pgd.emplace(0.0), result.peak_index.emplace(0));
+        if (has_time)
+            result.peak_time_seconds = static_cast<double>(*result.peak_index) * dt;
+        if (options.integration != IntegrationScheme::None)
+            detail::warn(diagnostics, trace.name,
+                         "displacement records are not integrated further; the scheme was ignored");
     }
-    result.available = true;
+
+    result.available = result.pga || result.pgv || result.pgd;
     return result;
 }
 

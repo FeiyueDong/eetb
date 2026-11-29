@@ -91,7 +91,15 @@ ResponseSpectrum calculate_response_spectrum(const Trace& trace, const ResponseS
         return result;
     }
     const double span = options.period_max_seconds - options.period_min_seconds;
-    const auto intervals = static_cast<std::size_t>(std::floor(span / options.period_step_seconds + 1e-12));
+    const double ratio = span / options.period_step_seconds;
+    // Validate the grid in floating point before converting it to an index
+    // count: an overflowing or non-finite ratio must not reach the cast.
+    if (!std::isfinite(span) || !std::isfinite(ratio) || ratio < 0.0 || ratio > static_cast<double>(maximum_periods)) {
+        detail::error(diagnostics, trace.name,
+                      "the period grid is not representable; increase the step or narrow the range");
+        return result;
+    }
+    const auto intervals = static_cast<std::size_t>(std::floor(ratio + 1e-12));
     const std::size_t points = intervals + 1;
     if (points > maximum_periods) {
         detail::error(diagnostics, trace.name,
@@ -107,9 +115,9 @@ ResponseSpectrum calculate_response_spectrum(const Trace& trace, const ResponseS
     double pga = 0.0;
     for (const double value : acceleration)
         pga = std::max(pga, std::abs(value));
-    if (points > 1 && options.period_step_seconds < dt)
+    if (points > 1 && options.period_min_seconds < 5.0 * dt)
         detail::warn(diagnostics, trace.name,
-                     "period steps finer than the sample interval are not resolved by the sampled record");
+                     "short periods below five sample intervals may be poorly resolved by the sampled record");
 
     result.period_seconds.resize(points);
     result.sd.assign(points, 0.0);

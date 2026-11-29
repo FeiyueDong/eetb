@@ -725,7 +725,7 @@ void MainWindow::open_analysis() {
         QMessageBox::information(this, tr("Data analysis"), tr("Select a channel first."));
         return;
     }
-    auto* dialog = new AnalysisDialog(parsed_, static_cast<std::size_t>(row), this);
+    auto* dialog = new AnalysisDialog(parsed_->data, input_, static_cast<std::size_t>(row), this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->show();
 }
@@ -940,22 +940,49 @@ void MainWindow::apply_preset(const ConversionPreset& preset, bool reopen) {
             return;
         accept_parse(std::move(*parsed));
     }
+
+    // Commit phase. The order matters: build the channel selection first, then
+    // the target-dependent controls, and finally let the preset's own writer
+    // options win over anything the signals derived from the widgets.
+    {
+        const QSignalBlocker block(channels_);
+        for (std::size_t i = 0; i < parsed_->data.traces.size(); ++i) {
+            const bool checked = preset.selection.mode == ChannelSelectionMode::All ||
+                parsed_->data.traces[i].quantity == preset.selection.quantity;
+            if (auto* item = channels_->item(static_cast<int>(i)))
+                item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+        }
+    }
+
+    const QSignalBlocker target_block(target_);
+    const QSignalBlocker unit_block(output_unit_);
     writer_ = preset.write;
     if (const auto index = target_->findData(static_cast<int>(preset.write.format)); index >= 0)
         target_->setCurrentIndex(index);
-    update_format();
-    if (preset.write.output_unit)
-        output_unit_->setCurrentIndex(std::max(0, output_unit_->findData(static_cast<int>(*preset.write.output_unit))));
-    std::size_t selected = 0;
-    for (std::size_t i = 0; i < parsed_->data.traces.size(); ++i) {
-        const bool checked = preset.selection.mode == ChannelSelectionMode::All ||
-            parsed_->data.traces[i].quantity == preset.selection.quantity;
-        if (checked)
-            ++selected;
-        if (auto* item = channels_->item(static_cast<int>(i)))
-            item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
-    }
+    // update_selection() refreshes the target-specific controls; keep its
+    // derived state from clobbering the preset afterwards by restoring the
+    // explicit preset options at the very end.
     update_selection();
+    writer_ = preset.write;
+    if (preset.write.output_unit) {
+        const int index = output_unit_->findData(static_cast<int>(*preset.write.output_unit));
+        if (index >= 0) {
+            output_unit_->setCurrentIndex(index);
+        } else {
+            output_unit_->setCurrentIndex(0);
+            writer_.output_unit.reset();
+            QMessageBox::warning(
+                this, tr("Preset output unit"),
+                tr("The preset output unit is not available for the checked channels; the export keeps the input unit."));
+        }
+    } else {
+        output_unit_->setCurrentIndex(0);
+        writer_.output_unit.reset();
+    }
+    std::size_t selected = 0;
+    for (int i = 0; i < channels_->count(); ++i)
+        if (channels_->item(i)->checkState() == Qt::Checked)
+            ++selected;
     if (preset.selection.mode == ChannelSelectionMode::Quantity && selected == 0) {
         QMessageBox::warning(this, tr("Preset applied with no channels"),
                              tr("No channel has quantity %1. Choose channels manually before exporting.")

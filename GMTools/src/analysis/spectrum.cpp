@@ -93,19 +93,29 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
         detail::error(diagnostics, trace.name, "the spectrum needs a positive sampling interval");
         return result;
     }
+    // A full-record transform is the contract for the FFT magnitude, one-sided
+    // amplitude and Fourier amplitude spectra; only the PSD is estimated by
+    // averaging Welch segments.
+    const bool welch = options.kind == SpectrumKind::Psd;
+    if (options.welch && !welch) {
+        detail::error(diagnostics, trace.name,
+                      "Welch averaging applies only to the power spectral density; use a full-record FFT for this "
+                      "spectrum type");
+        return result;
+    }
     const double dt = *trace.dt_seconds;
     const double fs = 1.0 / dt;
     result.dt_seconds = dt;
     result.sampling_rate_hz = fs;
     const std::size_t n = trace.samples.size();
     // Same default as the GUI/CLI documentation: Welch removes each segment mean.
-    const bool remove_mean = options.remove_mean.value_or(options.welch);
+    const bool remove_mean = options.remove_mean.value_or(welch);
 
     std::size_t segment_length = n;
     std::size_t overlap = 0;
     std::size_t fft_length = options.nfft.value_or(n);
     std::size_t segments = 1;
-    if (options.welch) {
+    if (welch) {
         if (n < 2) {
             detail::error(diagnostics, trace.name, "Welch spectra need at least two samples");
             return result;
@@ -157,7 +167,7 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
     const double window_sum = sum(window);
     double window_energy = sum_squares(window);
     if (!(window_energy > 0.0) || !std::isfinite(window_energy)) {
-        if (options.window != WindowType::Rectangular && options.welch && segment_length == 2) {
+        if (options.window != WindowType::Rectangular && welch && segment_length == 2) {
             detail::warn(diagnostics, trace.name,
                          "the selected window has zero energy at this segment length; using a rectangular window");
             result.window = WindowType::Rectangular;
@@ -189,7 +199,7 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
         fft.fwd(transformed, buffer);
     };
 
-    if (!options.welch) {
+    if (!welch) {
         transform(0, n);
         for (std::size_t k = 0; k < bins; ++k)
             power[k] = std::norm(transformed[k]);
@@ -198,6 +208,10 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
     } else {
         const std::size_t step = segment_length - overlap;
         for (std::size_t segment = 0; segment < segments; ++segment) {
+            if (options.stop && options.stop()) {
+                detail::warn(diagnostics, trace.name, "the spectrum calculation was cancelled");
+                return result;
+            }
             transform(segment * step, segment_length);
             for (std::size_t k = 0; k < bins; ++k)
                 power[k] += std::norm(transformed[k]);

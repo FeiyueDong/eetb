@@ -6,6 +6,7 @@
 #include <QDialog>
 
 #include <atomic>
+#include <filesystem>
 #include <memory>
 
 class QComboBox;
@@ -27,7 +28,9 @@ class AnalysisDialog final : public QDialog {
     Q_OBJECT
 
 public:
-    AnalysisDialog(std::shared_ptr<const ReadResult> parsed, std::size_t channel, QWidget* parent = nullptr);
+    // The dialog owns a snapshot of the record so that later edits or a new
+    // import in the main window cannot change what is being analysed.
+    AnalysisDialog(FileData data, std::filesystem::path source, std::size_t channel, QWidget* parent = nullptr);
 
 protected:
     void reject() override;
@@ -45,14 +48,21 @@ private:
     void compute_spectrum();
     void compute_response();
     void compute_parameters();
+    void invalidate_spectrum();
+    void invalidate_response();
+    void refresh_response_plot();
+    void request_cancel();
+    void update_export_state();
     void set_busy(bool busy);
     void show_diagnostics(const Diagnostics& diagnostics);
     void export_data();
     void save_image();
+    bool confirm_target(const QString& path, bool& overwrite);
     void update_headings();
     Tab current_tab() const;
 
-    std::shared_ptr<const ReadResult> parsed_;
+    FileData data_;
+    std::filesystem::path source_;
     std::size_t channel_{};
     std::shared_ptr<std::atomic<bool>> cancel_;
 
@@ -68,7 +78,7 @@ private:
     QComboBox* spectrum_kind_{};
     QComboBox* spectrum_window_{};
     QCheckBox* remove_mean_{};
-    QCheckBox* welch_{};
+    QLabel* welch_note_{};
     QSpinBox* segment_length_{};
     QDoubleSpinBox* overlap_{};
     QSpinBox* nfft_{};
@@ -76,6 +86,9 @@ private:
     QCheckBox* log_y_{};
     QPushButton* spectrum_compute_{};
     QLabel* spectrum_summary_{};
+    QPushButton* export_button_{};
+    QPushButton* image_button_{};
+    QPushButton* cancel_button_{};
     Spectrum spectrum_result_;
     bool spectrum_valid_{};
 
@@ -100,6 +113,8 @@ private:
     bool intensity_valid_{};
 
     bool busy_{};
+    bool closing_{};
+    unsigned generation_{};
     QString last_directory_;
 };
 
