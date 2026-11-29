@@ -5,6 +5,7 @@
 #include "export_options.hpp"
 #include "override_fields.hpp"
 #include "preset_dialog.hpp"
+#include "processing_dialog.hpp"
 #include "preset_store.hpp"
 #include "settings.hpp"
 #include "settings_dialog.hpp"
@@ -96,16 +97,21 @@ MainWindow::MainWindow() {
     settings_action_->setShortcut(QKeySequence::Preferences);
     batch_action_ = new QAction(tr("Batch conversion…"), this);
     batch_action_->setShortcut(QKeySequence(QStringLiteral("Ctrl+B")));
+    processing_action_ = new QAction(tr("Signal processing…"), this);
+    processing_action_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")));
+    processing_action_->setEnabled(false);
     analysis_action_ = new QAction(tr("Data analysis…"), this);
     analysis_action_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
     analysis_action_->setEnabled(false);
-    addActions({open_action_, reparse_action_, export_action_, settings_action_, batch_action_, analysis_action_});
+    addActions({open_action_, reparse_action_, export_action_, settings_action_, batch_action_, analysis_action_,
+                processing_action_});
     connect(open_action_, &QAction::triggered, this, &MainWindow::choose_file);
     connect(reparse_action_, &QAction::triggered, this, &MainWindow::reparse);
     connect(export_action_, &QAction::triggered, this, &MainWindow::send_export);
     connect(settings_action_, &QAction::triggered, this, &MainWindow::open_settings);
     connect(batch_action_, &QAction::triggered, this, &MainWindow::open_batch);
     connect(analysis_action_, &QAction::triggered, this, &MainWindow::open_analysis);
+    connect(processing_action_, &QAction::triggered, this, &MainWindow::open_processing);
 
     auto* root = new QWidget(this);
     setCentralWidget(root);
@@ -119,6 +125,7 @@ MainWindow::MainWindow() {
     brand->addWidget(label(tr("Ground motion converter"), "muted", root));
     header->addLayout(brand);
     header->addStretch();
+    header->addWidget(action_button(processing_action_, root));
     header->addWidget(action_button(analysis_action_, root));
     header->addWidget(action_button(batch_action_, root));
     header->addWidget(action_button(settings_action_, root));
@@ -501,6 +508,7 @@ void MainWindow::show_trace(bool scroll) {
     const auto row = channels_->currentRow();
     edit_->setEnabled(!busy_ && row >= 0);
     analysis_action_->setEnabled(!busy_ && row >= 0);
+    processing_action_->setEnabled(!busy_ && row >= 0);
     properties_->clear();
     metadata_->clear();
     for (std::size_t i = 0; i < trace_plots_.size(); ++i)
@@ -726,6 +734,19 @@ void MainWindow::open_analysis() {
         return;
     }
     auto* dialog = new AnalysisDialog(parsed_->data, input_, static_cast<std::size_t>(row), this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->show();
+}
+
+void MainWindow::open_processing() {
+    if (!parsed_)
+        return;
+    const int row = channels_->currentRow();
+    if (row < 0) {
+        QMessageBox::information(this, tr("Signal processing"), tr("Select a channel first."));
+        return;
+    }
+    auto* dialog = new ProcessingDialog(parsed_->data, input_, static_cast<std::size_t>(row), this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->show();
 }

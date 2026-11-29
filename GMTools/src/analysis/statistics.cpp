@@ -76,6 +76,11 @@ Statistics calculate_statistics(const Trace& trace, Diagnostics& diagnostics) {
     }
     result.standard_deviation = static_cast<double>(std::sqrt(variance / count));
     result.rms = static_cast<double>(std::sqrt(squares / count));
+    if (!std::isfinite(result.mean) || !std::isfinite(result.standard_deviation) || !std::isfinite(result.rms) ||
+        !std::isfinite(result.minimum) || !std::isfinite(result.maximum) || !std::isfinite(result.absolute_peak)) {
+        detail::error(diagnostics, trace.name, "the statistics are not representable for this record");
+        return Statistics{};
+    }
     if (result.dt_seconds)
         result.peak_time_seconds = static_cast<double>(result.peak_index) * *result.dt_seconds;
     return result;

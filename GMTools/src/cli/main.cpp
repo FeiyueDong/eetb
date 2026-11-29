@@ -1,6 +1,9 @@
 #include "core/detail.hpp"
 #include "gmtools/analysis.hpp"
 #include "gmtools/gmtools.hpp"
+#include "gmtools/processing.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -41,6 +44,9 @@ void usage(std::ostream& out) {
            "  gmtools batch --input-dir DIR [--filter PATTERN] --to FORMAT -o DIR [options] [--overwrite]\n"
            "  gmtools analyze INPUT --type stats|intensity|fft|amplitude|fas|psd|response [read options] "
            "[--channel N] [analysis options] [-o PATH]\n"
+           "  gmtools process INPUT [read options] --recipe FILE --to FORMAT -o PATH [--channel N] [--overwrite]\n"
+           "  gmtools process INPUT [read options] --crop A:B --remove-mean --detrend 1 --filter-mode bandpass "
+           "--filter-low 0.1 --filter-high 20 --to FORMAT -o PATH [--overwrite]\n"
            "Run gmtools formats for available targets, including the optional miniSEED 2 target.\n"
            "Read options:\n"
            "  --format auto|text|dat|csv|tsv|at2|vt2|dt2|knet-ascii|sac|mseed|modified-mseed\n"
@@ -72,12 +78,18 @@ void usage(std::ostream& out) {
            "  --welch  --segment-length N  --overlap FRACTION\n"
            "  --damping RATIO  --period-min SECONDS  --period-max SECONDS  --period-step SECONDS\n"
            "  stats and intensity print JSON; spectra require -o PATH for an analysis CSV.\n"
+           "Processing options:\n"
+           "  --recipe FILE  apply a processing recipe JSON; --save-recipe FILE writes the inline steps\n"
+           "  --crop FIRST:LAST (samples) | START:END (seconds)  --remove-mean  --detrend 0|1\n"
+           "  --filter-mode lowpass|highpass|bandpass|bandstop  --filter-order 1..4\n"
+           "  --filter-low HZ  --filter-high HZ  --filter-causal  --integrate  --differentiate  --resample HZ\n"
+           "  steps run in the order they are given; a recipe and inline steps cannot be combined.\n"
            "Units: g, m/s2, cm/s2 (Gal), nm/s2; m/s, cm/s, mm/s, nm/s; m, cm, mm, nm; counts, unknown.\n"
            "Lines and columns are 1-based. Time columns use seconds.\n"
            "Exit codes: 0 success, 1 conversion/partial failure, 2 invalid arguments, 130 interrupted.\n";
 }
 
-enum class Action { Info, Convert, Batch, Analyze };
+enum class Action { Info, Convert, Batch, Analyze, Process };
 
 struct Command {
     std::filesystem::path input;
@@ -103,6 +115,11 @@ struct Command {
     double overlap{0.5};
     ResponseSpectrumOptions response;
     std::optional<std::filesystem::path> analysis_output;
+    std::optional<std::filesystem::path> processing_recipe;
+    std::optional<std::filesystem::path> save_recipe;
+    std::vector<ProcessingOperation> operations;
+    std::optional<std::size_t> pending_filter;
+    ProcessingRecipe recipe;
 };
 
 template<class T>
@@ -116,7 +133,8 @@ Command parse(const Args& args, Action action) {
     const bool convert = action == Action::Convert;
     const bool batch = action == Action::Batch;
     const bool analyze = action == Action::Analyze;
-    const bool writes = convert || batch;
+    const bool process = action == Action::Process;
+    const bool writes = convert || batch || process;
     Command command;
     std::set<std::string_view> seen;
     command.output.writer.format = FormatId::Auto;
@@ -154,9 +172,28 @@ Command parse(const Args& args, Action action) {
             continue;
         }
         if (option == "--remove-mean" || option == "--keep-mean") {
-            if (!analyze)
-                throw std::invalid_argument(std::string{option} + " requires analyze");
-            command.remove_mean = option == "--remove-mean";
+            if (analyze) {
+                command.remove_mean = option == "--remove-mean";
+                continue;
+            }
+            if (process && option == "--remove-mean") {
+                command.operations.emplace_back(RemoveMeanOptions{});
+                continue;
+            }
+            throw std::invalid_argument(std::string{option} + " requires analyze or process --remove-mean");
+        }
+        if (process && option == "--integrate") {
+            command.operations.emplace_back(IntegrationOptions{});
+            continue;
+        }
+        if (process && option == "--differentiate") {
+            command.operations.emplace_back(DifferentiationOptions{});
+            continue;
+        }
+        if (process && option == "--filter-causal") {
+            if (!command.pending_filter)
+                throw std::invalid_argument("--filter-causal requires --filter-mode");
+            std::get<ButterworthOptions>(command.operations[*command.pending_filter]).zero_phase = false;
             continue;
         }
         if (option == "--welch") {
@@ -193,7 +230,65 @@ Command parse(const Args& args, Action action) {
         } else if (analyze && option == "--integration")
             command.intensity.integration =
                 require(integration_scheme_from_name(value), option, "none, trapezoid or trapezoid-detrend");
-        else if (analyze && option == "--nfft")
+        else if (process && option == "--recipe") {
+            if (value.empty())
+                throw std::invalid_argument("--recipe requires a file path");
+            command.processing_recipe = path_from_utf8(value);
+        } else if (process && option == "--save-recipe") {
+            if (value.empty())
+                throw std::invalid_argument("--save-recipe requires a file path");
+            command.save_recipe = path_from_utf8(value);
+        } else if (process && option == "--crop") {
+            const std::size_t colon = value.find(':');
+            if (colon == std::string_view::npos)
+                throw std::invalid_argument("--crop requires FIRST:LAST or START:END");
+            const std::string_view first = value.substr(0, colon);
+            const std::string_view last = value.substr(colon + 1);
+            const bool seconds = first.find('.') != std::string_view::npos ||
+                                 last.find('.') != std::string_view::npos ||
+                                 first.find('e') != std::string_view::npos ||
+                                 last.find('e') != std::string_view::npos;
+            CropOptions crop;
+            if (seconds) {
+                crop.start_seconds = require(parse_number(first), option, "a non-negative start time");
+                crop.end_seconds = require(parse_number(last), option, "a non-negative end time");
+            } else {
+                crop.first_sample = require(parse_index(first), option, "a positive first sample");
+                crop.last_sample = require(parse_index(last), option, "a positive last sample");
+            }
+            command.operations.emplace_back(crop);
+        } else if (process && option == "--detrend") {
+            const long order = choice({"0", "1"});
+            command.operations.emplace_back(DetrendOptions{static_cast<int>(order)});
+        } else if (process && option == "--filter-mode") {
+            ButterworthOptions filter;
+            filter.mode = require(filter_mode_from_name(value), option,
+                                  "lowpass, highpass, bandpass or bandstop");
+            command.operations.emplace_back(filter);
+            command.pending_filter = command.operations.size() - 1;
+        } else if (process && option == "--filter-order") {
+            if (!command.pending_filter)
+                throw std::invalid_argument("--filter-order requires --filter-mode");
+            const long order = require(parse_index(value), option, "an order between 1 and 4");
+            if (order < 1 || order > 4)
+                throw std::invalid_argument("--filter-order must be between 1 and 4");
+            std::get<ButterworthOptions>(command.operations[*command.pending_filter]).order =
+                static_cast<int>(order);
+        } else if (process && option == "--filter-low") {
+            if (!command.pending_filter)
+                throw std::invalid_argument("--filter-low requires --filter-mode");
+            std::get<ButterworthOptions>(command.operations[*command.pending_filter]).low_hz =
+                require(parse_number(value), option, "a positive frequency");
+        } else if (process && option == "--filter-high") {
+            if (!command.pending_filter)
+                throw std::invalid_argument("--filter-high requires --filter-mode");
+            std::get<ButterworthOptions>(command.operations[*command.pending_filter]).high_hz =
+                require(parse_number(value), option, "a positive frequency");
+        } else if (process && option == "--resample") {
+            ResampleOptions resample;
+            resample.target_sampling_rate_hz = require(parse_number(value), option, "a positive sampling rate");
+            command.operations.emplace_back(resample);
+        } else if (analyze && option == "--nfft")
             command.nfft = require(parse_index(value), option, "a positive FFT length");
         else if (analyze && option == "--window")
             command.window = require(window_from_name(value), option, "rectangular, hann, hamming or blackman");
@@ -230,7 +325,7 @@ Command parse(const Args& args, Action action) {
         } else if (option == "--preset") {
             if (value.empty())
                 throw std::invalid_argument("--preset requires a file path");
-            if (!writes)
+            if (!convert && !batch)
                 throw std::invalid_argument("--preset requires convert or batch");
             command.preset = path_from_utf8(value);
         } else if (option == "--first-line")
@@ -384,6 +479,31 @@ Command parse(const Args& args, Action action) {
             (seen.contains("--damping") || seen.contains("--period-min") || seen.contains("--period-max") ||
              seen.contains("--period-step")))
             throw std::invalid_argument("--damping and the --period-* options require --type response");
+    } else if (action == Action::Process) {
+        if (command.input.empty())
+            throw std::invalid_argument("an input file is required");
+        if (command.processing_recipe && !command.operations.empty())
+            throw std::invalid_argument("process accepts either --recipe FILE or inline steps, not both");
+        if (!command.processing_recipe && command.operations.empty())
+            throw std::invalid_argument("process requires --recipe FILE or at least one step");
+        if (command.output.output.empty() != (command.output.writer.format == FormatId::Auto))
+            throw std::invalid_argument("process requires --to FORMAT together with --output PATH");
+        if (seen.contains("--select-quantity") || seen.contains("--select-all"))
+            throw std::invalid_argument("process does not accept --select-quantity or --select-all");
+        if (command.selection && command.selection->mode != ChannelSelectionMode::All)
+            throw std::invalid_argument("process selects one channel with --channel N");
+        for (const ProcessingOperation& operation : command.operations) {
+            if (!std::holds_alternative<ButterworthOptions>(operation))
+                continue;
+            const ButterworthOptions& filter = std::get<ButterworthOptions>(operation);
+            const bool band = filter.mode == FilterMode::BandPass || filter.mode == FilterMode::BandStop;
+            if (band && !(filter.low_hz > 0.0 && filter.high_hz > filter.low_hz))
+                throw std::invalid_argument("--filter-mode bandpass/bandstop requires --filter-low and a higher --filter-high");
+            if (filter.mode == FilterMode::LowPass && !(filter.low_hz > 0.0))
+                throw std::invalid_argument("--filter-mode lowpass requires --filter-low HZ");
+            if (filter.mode == FilterMode::HighPass && !(filter.high_hz > 0.0))
+                throw std::invalid_argument("--filter-mode highpass requires --filter-high HZ");
+        }
     } else if (command.input.empty()) {
         throw std::invalid_argument("an input file is required");
     }
@@ -737,6 +857,92 @@ int run_analyze(Command& command, const FileData& data, const std::filesystem::p
     return 0;
 }
 
+int run_process(Command& command, const FileData& data, const std::filesystem::path& input) {
+    ProcessingRecipe recipe;
+    if (command.processing_recipe) {
+        auto loaded = load_processing_recipe(*command.processing_recipe);
+        print_diagnostics(loaded.diagnostics, *command.processing_recipe);
+        if (has_errors(loaded.diagnostics))
+            return 1;
+        recipe = std::move(loaded.recipe);
+    } else {
+        recipe.name = "inline";
+        recipe.operations = command.operations;
+    }
+    if (command.save_recipe) {
+        const auto saved =
+            save_processing_recipe(*command.save_recipe, recipe, command.output.overwrite, input);
+        print_diagnostics(saved, *command.save_recipe);
+        if (has_errors(saved))
+            return 1;
+        std::cerr << "saved the processing recipe to " << path_to_utf8(*command.save_recipe) << '\n';
+    }
+
+    std::vector<std::size_t> channels;
+    if (command.read.selected_channel)
+        channels = {*command.read.selected_channel};
+    else {
+        channels.resize(data.traces.size());
+        for (std::size_t index = 0; index < channels.size(); ++index)
+            channels[index] = index + 1;
+    }
+
+    ProcessingRequest request;
+    request.recipe = recipe;
+    request.channels = channels;
+    request.stop = [] { return stop_requested.load(); };
+    const FileProcessingResult result = process_file(data, request);
+    for (const auto& diagnostic : result.diagnostics)
+        std::cerr << path_to_utf8(input) << ": " << describe(diagnostic) << '\n';
+    if (result.state == ProcessingState::Cancelled)
+        return stop_requested.load() ? 130 : 1;
+    if (result.state != ProcessingState::Succeeded || !result.data)
+        return 1;
+
+    for (const ProcessingTrace& trace : result.traces) {
+        std::cerr << "channel " << trace.source_channel << ": " << trace.trace.samples.size() << " samples, "
+                  << trace.steps.size() << " step(s), quantity " << name(trace.trace.quantity) << ", unit "
+                  << name(trace.trace.unit);
+        if (trace.trace.dt_seconds)
+            std::cerr << ", dt " << *trace.trace.dt_seconds << " s";
+        std::cerr << '\n';
+    }
+
+    if (command.output.writer.format != FormatId::Auto) {
+        ExportOptions options = command.output;
+        options.channels.clear();
+        const auto exported = export_file(*result.data, input, options);
+        print_diagnostics(exported.diagnostics, input);
+        for (const auto& path : exported.written)
+            std::cout << path_to_utf8(path) << '\n';
+        return has_errors(exported.diagnostics) ? 1 : 0;
+    }
+
+    nlohmann::json summary = nlohmann::json::object();
+    summary["recipe"] = recipe.name;
+    summary["channels"] = nlohmann::json::array();
+    for (const ProcessingTrace& trace : result.traces) {
+        nlohmann::json item = nlohmann::json::object();
+        item["source_channel"] = trace.source_channel;
+        item["name"] = trace.trace.name;
+        item["samples"] = trace.trace.samples.size();
+        if (trace.trace.dt_seconds)
+            item["dt"] = *trace.trace.dt_seconds;
+        if (trace.trace.relative_start_seconds)
+            item["relative_start"] = *trace.trace.relative_start_seconds;
+        if (trace.trace.start_time)
+            item["start_utc"] = timestamp(*trace.trace.start_time);
+        item["quantity"] = name(trace.trace.quantity);
+        item["unit"] = name(trace.trace.unit);
+        item["steps"] = trace.steps.size();
+        if (trace.elapsed_offset_seconds)
+            item["elapsed_offset"] = *trace.elapsed_offset_seconds;
+        summary["channels"].push_back(std::move(item));
+    }
+    std::cout << summary.dump(2) << '\n';
+    return 0;
+}
+
 int run(const Args& args) {
     std::cout.imbue(std::locale::classic());
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
@@ -752,13 +958,15 @@ int run(const Args& args) {
         }
         return 0;
     }
-    if (action_name != "info" && action_name != "convert" && action_name != "batch" && action_name != "analyze") {
+    if (action_name != "info" && action_name != "convert" && action_name != "batch" && action_name != "analyze" &&
+        action_name != "process") {
         usage(std::cerr);
         return 2;
     }
     const Action action = action_name == "info"      ? Action::Info
                          : action_name == "convert"  ? Action::Convert
                          : action_name == "analyze"  ? Action::Analyze
+                         : action_name == "process"  ? Action::Process
                                                      : Action::Batch;
     auto command = parse(args, action);
     if (action == Action::Batch)
@@ -782,8 +990,13 @@ int run(const Args& args) {
         command.read.selected_channel = selected;
         command.read.extension_hint = path_to_utf8(command.input.extension());
         command.output.writer = loaded.preset.write;
-        if (!command.selection)
+        if (command.read.selected_channel) {
+            // An explicit --channel names one trace and outranks the preset's
+            // quantity rule; the two are never silently combined.
+            command.selection = ChannelSelection{};
+        } else if (!command.selection) {
             command.selection = loaded.preset.selection;
+        }
     }
     if (command.profile) {
         const auto profile = load_profile(*command.profile);
@@ -815,6 +1028,8 @@ int run(const Args& args) {
     }
     if (action == Action::Analyze)
         return run_analyze(command, parsed.data, command.input);
+    if (action == Action::Process)
+        return run_process(command, parsed.data, command.input);
     if (command.selection && command.selection->mode == ChannelSelectionMode::Quantity) {
         Diagnostics selection_diagnostics;
         const auto source = path_to_utf8(command.input);

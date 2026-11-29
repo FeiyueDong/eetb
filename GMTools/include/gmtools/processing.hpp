@@ -1,0 +1,143 @@
+#pragma once
+
+#include "gmtools/gmtools.hpp"
+
+#include <cstddef>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace gmtools {
+
+// One step of a processing recipe. Parameters are expanded to their actual
+// values when the step runs, so a recorded history does not depend on the
+// default values that happened to be compiled into one build.
+//
+// Crop: exactly one of the sample pair or the time pair. Sample indices are
+// 1-based and inclusive; times are seconds relative to the first sample of the
+// step input and use the same closed interval.
+struct CropOptions {
+    std::optional<std::size_t> first_sample;
+    std::optional<std::size_t> last_sample;
+    std::optional<double> start_seconds;
+    std::optional<double> end_seconds;
+};
+
+struct RemoveMeanOptions {};
+
+// Only a linear trend is supported in v1.
+struct DetrendOptions {
+    int order{1};
+};
+
+enum class FilterMode { LowPass, HighPass, BandPass, BandStop };
+
+struct ButterworthOptions {
+    FilterMode mode{FilterMode::BandPass};
+    int order{2};            // Butterworth prototype order, 1..4
+    double low_hz{0.1};      // used by highpass, bandpass and bandstop
+    double high_hz{20.0};    // used by lowpass, bandpass and bandstop
+    bool zero_phase{true};
+};
+
+// Trapezoidal integration of one physical step. `initial_value` is expressed in
+// the SI unit of the output quantity (m/s for acceleration input, m for
+// velocity input).
+struct IntegrationOptions {
+    double initial_value{0.0};
+};
+
+// Same-length central difference with one-sided differences at both ends.
+struct DifferentiationOptions {};
+
+enum class ResampleMethod { LinearV1 };
+
+struct ResampleOptions {
+    double target_sampling_rate_hz{};
+    ResampleMethod method{ResampleMethod::LinearV1};
+};
+
+using ProcessingOperation = std::variant<CropOptions, RemoveMeanOptions, DetrendOptions, ButterworthOptions,
+                                         IntegrationOptions, DifferentiationOptions, ResampleOptions>;
+
+struct ProcessingRecipe {
+    std::string name;
+    std::vector<ProcessingOperation> operations;
+};
+
+// Result of one executed step. The two JSON strings are compact objects built by
+// the core: parameters contains the expanded actual values, input/output the
+// trace summary before and after the step.
+struct ProcessingStepRecord {
+    std::string operation;
+    std::string implementation;
+    std::string parameters_json;
+    std::string input_json;
+    std::string output_json;
+};
+
+enum class ProcessingState { Succeeded, Failed, Cancelled };
+
+struct ProcessingTrace {
+    std::size_t source_channel{};  // 1-based index in the input FileData
+    Trace trace;
+    std::vector<ProcessingStepRecord> steps;
+    // Time offset from the first sample of the processing baseline, accumulated
+    // across crops. Only known when dt is known.
+    std::optional<double> elapsed_offset_seconds;
+    // Sample offset when the grid is unchanged but dt is unknown.
+    std::optional<std::size_t> sample_offset;
+    // Actual end-of-record time shift reported by a resample step.
+    std::optional<double> resample_end_shift_seconds;
+};
+
+struct ProcessingResult {
+    ProcessingState state{ProcessingState::Failed};
+    std::optional<ProcessingTrace> trace;
+    Diagnostics diagnostics;
+};
+
+struct ProcessingRequest {
+    ProcessingRecipe recipe;
+    std::vector<std::size_t> channels;  // explicit 1-based source indices; empty is an error
+    std::function<bool()> stop;
+};
+
+struct FileProcessingResult {
+    ProcessingState state{ProcessingState::Failed};
+    std::optional<FileData> data;  // channels in the original order; only on success
+    std::vector<std::size_t> channels;
+    std::vector<ProcessingTrace> traces;
+    Diagnostics diagnostics;
+};
+
+struct RecipeResult {
+    ProcessingRecipe recipe;
+    Diagnostics diagnostics;
+};
+
+// Runs an ordered recipe on one trace. The input trace is never modified; on
+// failure or cancellation the result has no trace at all.
+ProcessingResult process_trace(const Trace& trace, std::size_t source_channel, const ProcessingRecipe& recipe,
+                               const std::function<bool()>& stop = {});
+
+// Runs the recipe on the selected channels from one immutable snapshot. Either
+// every selected channel succeeds or nothing is published.
+FileProcessingResult process_file(const FileData& data, const ProcessingRequest& request);
+
+// Strict JSON recipe (kind "gmtools-processing-recipe", schema_version 1).
+RecipeResult decode_processing_recipe(std::string_view text);
+std::string encode_processing_recipe(const ProcessingRecipe& recipe);
+RecipeResult load_processing_recipe(const std::filesystem::path& path);
+Diagnostics save_processing_recipe(const std::filesystem::path& path, const ProcessingRecipe& recipe,
+                                   bool overwrite = false, const std::filesystem::path& protected_input = {});
+
+std::string_view name(FilterMode mode);
+std::string_view name(ResampleMethod method);
+std::optional<FilterMode> filter_mode_from_name(std::string_view value);
+std::optional<ResampleMethod> resample_method_from_name(std::string_view value);
+
+}  // namespace gmtools

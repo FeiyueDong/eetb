@@ -141,14 +141,45 @@ void AnalysisPlot::set_minimum_spans(double x_span, double y_span) {
     update();
 }
 
-void AnalysisPlot::set_log_x(bool enabled) {
-    x_axis_.set_logarithmic(enabled);
+bool AnalysisPlot::set_log_x(bool enabled) {
+    const bool applied =
+        apply_log_range(x_axis_, enabled, x_positive_low_, x_positive_high_, x_full_low_, x_full_high_);
     update();
+    return applied;
 }
 
-void AnalysisPlot::set_log_y(bool enabled) {
-    y_axis_.set_logarithmic(enabled);
+bool AnalysisPlot::set_log_y(bool enabled) {
+    const bool applied =
+        apply_log_range(y_axis_, enabled, y_positive_low_, y_positive_high_, y_full_low_, y_full_high_);
     update();
+    return applied;
+}
+
+// A logarithmic axis can only show positive coordinates, so its complete range
+// is built from the finite positive samples alone. Zero stays in the exported
+// data and in the linear view; when no positive coordinate exists the request is
+// refused and the axis keeps its linear range instead of inventing a small
+// positive placeholder.
+bool AnalysisPlot::apply_log_range(AxisView& axis, bool enabled, double positive_low, double positive_high,
+                                   double full_low, double full_high) {
+    const bool usable = positive_high > positive_low && positive_low > 0.0 && std::isfinite(positive_low) &&
+                        std::isfinite(positive_high);
+    if (enabled && !usable) {
+        axis.set_logarithmic(false);
+        axis.set_full(full_low, full_high);
+        return false;
+    }
+    if (enabled) {
+        // Switch to linear before replacing the complete range so the axis does
+        // not carry a stale logarithmic range into set_full().
+        axis.set_logarithmic(false);
+        axis.set_full(positive_low, positive_high);
+        axis.set_logarithmic(true);
+        return true;
+    }
+    axis.set_logarithmic(false);
+    axis.set_full(full_low, full_high);
+    return true;
 }
 
 void AnalysisPlot::reset_view() {
@@ -172,7 +203,14 @@ void AnalysisPlot::update_ranges() {
     double x_high = -std::numeric_limits<double>::infinity();
     double y_low = std::numeric_limits<double>::infinity();
     double y_high = -std::numeric_limits<double>::infinity();
+    double x_positive_low = std::numeric_limits<double>::infinity();
+    double x_positive_high = -std::numeric_limits<double>::infinity();
+    double y_positive_low = std::numeric_limits<double>::infinity();
+    double y_positive_high = -std::numeric_limits<double>::infinity();
+    ordered_.clear();
+    ordered_.reserve(series_.size());
     for (const CurveSeries& series : series_) {
+        ordered_.push_back(monotonic_x(series.x));
         const std::size_t count = std::min(series.x.size(), series.y.size());
         for (std::size_t i = 0; i < count; ++i) {
             if (!std::isfinite(series.x[i]) || !std::isfinite(series.y[i]))
@@ -181,6 +219,14 @@ void AnalysisPlot::update_ranges() {
             x_high = std::max(x_high, series.x[i]);
             y_low = std::min(y_low, series.y[i]);
             y_high = std::max(y_high, series.y[i]);
+            if (series.x[i] > 0.0) {
+                x_positive_low = std::min(x_positive_low, series.x[i]);
+                x_positive_high = std::max(x_positive_high, series.x[i]);
+            }
+            if (series.y[i] > 0.0) {
+                y_positive_low = std::min(y_positive_low, series.y[i]);
+                y_positive_high = std::max(y_positive_high, series.y[i]);
+            }
         }
     }
     if (!(x_high > x_low)) {
@@ -194,12 +240,16 @@ void AnalysisPlot::update_ranges() {
         y_low = centre - pad;
         y_high = centre + pad;
     }
-    const bool x_log = x_axis_.logarithmic && x_low > 0.0;
-    const bool y_log = y_axis_.logarithmic && y_low > 0.0;
-    x_axis_.set_full(x_low, x_high);
-    y_axis_.set_full(y_low, y_high);
-    x_axis_.set_logarithmic(x_log);
-    y_axis_.set_logarithmic(y_log);
+    x_full_low_ = x_low;
+    x_full_high_ = x_high;
+    y_full_low_ = y_low;
+    y_full_high_ = y_high;
+    x_positive_low_ = x_positive_high > x_positive_low ? x_positive_low : 0.0;
+    x_positive_high_ = x_positive_high > x_positive_low ? x_positive_high : 0.0;
+    y_positive_low_ = y_positive_high > y_positive_low ? y_positive_low : 0.0;
+    y_positive_high_ = y_positive_high > y_positive_low ? y_positive_high : 0.0;
+    apply_log_range(x_axis_, x_axis_.logarithmic, x_positive_low_, x_positive_high_, x_full_low_, x_full_high_);
+    apply_log_range(y_axis_, y_axis_.logarithmic, y_positive_low_, y_positive_high_, y_full_low_, y_full_high_);
 }
 
 AnalysisPlot::Margin AnalysisPlot::compute_margin() const {
@@ -217,7 +267,7 @@ AnalysisPlot::Margin AnalysisPlot::compute_margin() const {
         widest = std::max(widest, metrics.horizontalAdvance(tick.label));
     if (!y_title_.isEmpty())
         margin.bottom += metrics.height() * 0.2;
-    margin.left = 12.0 + widest + metrics.height() * 0.9;
+    margin.left = 12.0 + widest + metrics.height() * (y_title_.isEmpty() ? 0.9 : 2.1);
     return margin;
 }
 
@@ -334,7 +384,7 @@ void AnalysisPlot::draw_axes(QPainter& painter, const QRectF& rect) {
                          Qt::AlignHCenter | Qt::AlignTop, x_title_);
     if (!y_title_.isEmpty()) {
         painter.save();
-        painter.translate(metrics.height() * 0.6, rect.center().y());
+        painter.translate(metrics.height() * 1.25, rect.center().y());
         painter.rotate(-90.0);
         painter.drawText(QRectF(-rect.height() / 2, -metrics.height(), rect.height(), metrics.height()),
                          Qt::AlignCenter, y_title_);
@@ -342,14 +392,31 @@ void AnalysisPlot::draw_axes(QPainter& painter, const QRectF& rect) {
     }
 }
 
+QColor series_colour(const QPalette& palette, std::size_t index) {
+    switch (index) {
+    case 0:
+        return palette.color(QPalette::Highlight).darker(115);
+    case 1:
+        return QColor(0xd8, 0x6b, 0x00);
+    case 2:
+        return QColor(0x2e, 0x7d, 0x32);
+    case 3:
+        return QColor(0xb0, 0x3a, 0x2e);
+    default:
+        return QColor::fromHsvF(static_cast<float>((index * 0.37) - std::floor(index * 0.37)), 0.55f, 0.62f);
+    }
+}
+
 void AnalysisPlot::draw_series(QPainter& painter, const QRectF& rect) {
-    const QColor colour = palette().color(QPalette::Highlight).darker(115);
     painter.save();
     painter.setClipRect(rect.adjusted(-1, -1, 1, 1));
-    painter.setPen(QPen(colour, 1.4));
     const int width = std::max(1, static_cast<int>(rect.width()));
-    for (const CurveSeries& series : series_) {
-        const std::vector<QPointF> points = display_points(series.x, series.y, x_axis_, width);
+    for (std::size_t index = 0; index < series_.size(); ++index) {
+        const QColor colour = series_colour(palette(), index);
+        painter.setPen(QPen(colour, 1.4));
+        const CurveSeries& series = series_[index];
+        const bool ordered = index < ordered_.size() && ordered_[index];
+        const std::vector<QPointF> points = display_points(series.x, series.y, x_axis_, width, ordered);
         QPainterPath path;
         bool drawing = false;
         for (const QPointF& point : points) {
@@ -373,6 +440,29 @@ void AnalysisPlot::draw_series(QPainter& painter, const QRectF& rect) {
             painter.setBrush(Qt::NoBrush);
         }
     }
+    if (show_legend_ && series_.size() > 1) {
+        const QFontMetricsF metrics(painter.font());
+        double width_needed = 0.0;
+        for (const CurveSeries& series : series_)
+            width_needed = std::max(width_needed, metrics.horizontalAdvance(series.label));
+        const double box_width = width_needed + 34.0;
+        const double box_height = series_.size() * (metrics.height() + 2.0) + 10.0;
+        QRectF box(rect.right() - box_width - 8.0, rect.top() + 8.0, box_width, box_height);
+        painter.setPen(QPen(palette().color(QPalette::Mid), 1.0));
+        painter.setBrush(QColor(palette().color(QPalette::Base).red(), palette().color(QPalette::Base).green(),
+                                palette().color(QPalette::Base).blue(), 220));
+        painter.drawRoundedRect(box, 4.0, 4.0);
+        painter.setBrush(Qt::NoBrush);
+        double y = box.top() + 5.0;
+        for (std::size_t index = 0; index < series_.size(); ++index) {
+            painter.setPen(QPen(series_colour(palette(), index), 2.0));
+            painter.drawLine(QPointF(box.left() + 6.0, y + metrics.height() * 0.55),
+                             QPointF(box.left() + 24.0, y + metrics.height() * 0.55));
+            painter.setPen(palette().color(QPalette::WindowText));
+            painter.drawText(QPointF(box.left() + 28.0, y + metrics.ascent()), series_[index].label);
+            y += metrics.height() + 2.0;
+        }
+    }
     painter.restore();
 }
 
@@ -381,7 +471,22 @@ void AnalysisPlot::draw_readout(QPainter& painter, const QRectF& rect) {
         return;
     const CurveSeries& series = series_.front();
     const double x_value = from_pixel_x(cursor_.x(), rect);
-    const auto index = nearest_visible(series.x, x_axis_, x_value);
+    std::optional<std::size_t> index;
+    if (!ordered_.empty() && ordered_.front()) {
+        index = nearest_visible(series.x, x_axis_, x_value);
+    } else {
+        // Unordered curves are rare; a bounded scan over the visible range keeps
+        // the readout correct without assuming sorted abscissae.
+        for (std::size_t i = 0; i < series.x.size() && i < series.y.size(); ++i) {
+            if (!std::isfinite(series.x[i]) || !std::isfinite(series.y[i]))
+                continue;
+            if (!x_axis_.contains(series.x[i]))
+                continue;
+            if (!index || std::abs(x_axis_.transform(series.x[i]) - x_axis_.transform(x_value)) <
+                              std::abs(x_axis_.transform(series.x[*index]) - x_axis_.transform(x_value)))
+                index = i;
+        }
+    }
     if (!index || *index >= series.y.size() || !std::isfinite(series.y[*index]))
         return;
     const double px = to_pixel_x(series.x[*index], rect);

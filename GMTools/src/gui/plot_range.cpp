@@ -84,8 +84,15 @@ bool AxisView::zoom(double anchor, double factor) {
 bool AxisView::pan(double fraction) {
     if (!valid() || !std::isfinite(fraction) || fraction == 0.0)
         return false;
-    const double shift = width() * fraction;
-    return apply(view_min + shift, view_max + shift, 0.5 * (view_min + view_max));
+    // Pan by a fraction of the visible span measured in the active axis space,
+    // so a decade on a log axis moves by a decade rather than by a fixed
+    // number of Hz.
+    const double low = transform(view_min);
+    const double high = transform(view_max);
+    const double shift = (high - low) * fraction;
+    if (!std::isfinite(shift))
+        return false;
+    return apply(inverse(low + shift), inverse(high + shift), 0.5 * (view_min + view_max));
 }
 
 double AxisView::transform(double value) const {
@@ -108,9 +115,7 @@ bool AxisView::apply(double lower, double upper, double) {
     double low = transform(lower);
     double high = transform(upper);
     double span = high - low;
-    const double minimum = logarithmic ? std::max(transformed_span(*this) * tiny_span_ratio,
-                                                  std::max(1e-12, min_span / std::max(std::abs(full_min), 1e-300)))
-                                       : min_span;
+    const double minimum = logarithmic ? std::max(transformed_span(*this) * tiny_span_ratio, 1e-12) : min_span;
     span = std::clamp(span, std::min(minimum, full_width), full_width);
     if (!std::isfinite(span) || !(span > 0.0))
         return false;

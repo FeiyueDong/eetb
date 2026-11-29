@@ -125,6 +125,14 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
             detail::error(diagnostics, trace.name, "Welch segment length must be at least 2 samples");
             return result;
         }
+        // Check the length against the record before any subtraction or segment
+        // count arithmetic: n - segment_length would underflow otherwise.
+        if (segment_length > n) {
+            detail::error(diagnostics, trace.name,
+                          "the Welch segment length (" + std::to_string(segment_length) +
+                              " samples) exceeds the record length (" + std::to_string(n) + " samples)");
+            return result;
+        }
         if (!(options.overlap_fraction >= 0.0 && options.overlap_fraction < 1.0)) {
             detail::error(diagnostics, trace.name, "Welch overlap must be in [0, 1)");
             return result;
@@ -185,6 +193,14 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
     const std::size_t bins = fft_length / 2 + 1;
     std::vector<double> power(bins, 0.0);
     double scaling = 0.0;
+    // A one-sided amplitude spectrum divides by the window coefficient sum; a
+    // zero or non-finite sum would silently turn the whole result into zeros.
+    if (options.kind == SpectrumKind::Amplitude &&
+        (!(window_sum > 0.0) || !std::isfinite(window_sum))) {
+        detail::error(diagnostics, trace.name,
+                      "the window coefficients do not have a usable normalisation sum");
+        return result;
+    }
 
     auto transform = [&](std::size_t start, std::size_t length) {
         std::fill(buffer.begin(), buffer.end(), 0.0);
@@ -248,6 +264,16 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
             break;
         }
         result.value[k] = value;
+        if (!std::isfinite(value) || !std::isfinite(result.frequency_hz[k])) {
+            detail::error(diagnostics, trace.name,
+                          "the spectrum is not representable at bin " + std::to_string(k) +
+                              "; check the sampling interval and sample amplitudes");
+            result.frequency_hz.clear();
+            result.value.clear();
+            result.peak_value = 0.0;
+            result.peak_frequency_hz = 0.0;
+            return result;
+        }
         if (value > result.peak_value) {
             result.peak_value = value;
             result.peak_frequency_hz = result.frequency_hz[k];

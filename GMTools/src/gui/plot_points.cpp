@@ -20,11 +20,10 @@ bool ascending(std::span<const double> values) {
 }  // namespace
 
 std::vector<QPointF> display_points(std::span<const double> x, std::span<const double> y, const AxisView& axis,
-                                    int pixel_width) {
+                                    int pixel_width, bool ordered) {
     std::vector<QPointF> result;
     if (x.empty() || x.size() != y.size() || !axis.valid())
         return result;
-    const bool ordered = ascending(x);
     std::size_t begin = 0;
     std::size_t end = x.size();
     if (ordered) {
@@ -108,16 +107,28 @@ std::optional<std::size_t> nearest_visible(std::span<const double> x, const Axis
     const auto upper = std::upper_bound(x.begin(), x.end(), axis.view_max);
     if (lower == upper)
         return std::nullopt;
-    std::size_t best = static_cast<std::size_t>(lower - x.begin());
-    double distance = std::abs(x[best] - value);
-    for (auto it = lower + 1; it != upper; ++it) {
-        const double candidate = std::abs(*it - value);
-        if (candidate < distance) {
-            distance = candidate;
-            best = static_cast<std::size_t>(it - x.begin());
+    const auto first = static_cast<std::size_t>(lower - x.begin());
+    const auto last = static_cast<std::size_t>(upper - x.begin());
+    // A sorted series only needs the bracketing samples: one comparison in the
+    // active axis space replaces a scan of the whole visible window.
+    const auto candidate = std::lower_bound(lower, upper, value);
+    std::size_t best = first;
+    if (candidate != upper) {
+        best = static_cast<std::size_t>(candidate - x.begin());
+        if (candidate != lower) {
+            const auto previous = static_cast<std::size_t>(candidate - x.begin()) - 1;
+            if (std::abs(axis.transform(x[previous]) - axis.transform(value)) <
+                std::abs(axis.transform(x[best]) - axis.transform(value)))
+                best = previous;
         }
+    } else {
+        best = last - 1;
     }
     return best;
+}
+
+bool monotonic_x(std::span<const double> x) {
+    return ascending(x);
 }
 
 }  // namespace gmtools::gui

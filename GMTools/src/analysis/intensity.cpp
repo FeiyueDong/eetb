@@ -215,6 +215,20 @@ IntensityMeasures calculate_intensity(const Trace& trace, const IntensityOptions
                          "displacement records are not integrated further; the scheme was ignored");
     }
 
+    // Every published measure has to be a finite number; an overflow in the
+    // integration or detrend step must fail the calculation instead of leaking a
+    // NaN into JSON as if it were a valid result.
+    const auto finite_optional = [](const std::optional<double>& value) {
+        return !value || std::isfinite(*value);
+    };
+    if (!finite_optional(result.pga) || !finite_optional(result.pgv) || !finite_optional(result.pgd) ||
+        !finite_optional(result.cav) || !finite_optional(result.arias_intensity) ||
+        !finite_optional(result.significant_duration_5_75) ||
+        !finite_optional(result.significant_duration_5_95)) {
+        detail::error(diagnostics, trace.name, "the intensity measures are not representable for this record");
+        return IntensityMeasures{};
+    }
+
     result.available = result.pga || result.pgv || result.pgd;
     return result;
 }

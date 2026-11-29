@@ -112,6 +112,23 @@ xmake run gmtools analyze record.at2 --type psd --segment-length 2048 --overlap 
 # 5% 阻尼反应谱，周期 0–5 s，步长 0.02 s
 xmake run gmtools analyze record.at2 --channel 1 --type response --damping 0.05 \
   --period-min 0 --period-max 5 --period-step 0.02 -o out/response.csv
+
+# 截取 0.5–10 s，去均值，0.1–20 Hz 带通零相位滤波，再重采样到 50 Hz
+xmake run gmtools process record.at2 --crop 0.5:10.5 --remove-mean \
+  --filter-mode bandpass --filter-low 0.1 --filter-high 20 --resample 50 \
+  --to csv -o out/processed.csv
+
+# 加速度积分到速度，再线性去趋势并再次积分到位移（REST 式的位移估计）
+xmake run gmtools process record.at2 --integrate --detrend 1 --integrate --detrend 1 \
+  --to txt -o out/displacement.txt
+
+# 保存步骤为配方，之后用配方重现同一处理（输出逐字节一致）
+xmake run gmtools process record.at2 --remove-mean --filter-mode lowpass --filter-low 15 \
+  --save-recipe out/lowpass.json --to csv -o out/filtered.csv
+xmake run gmtools process record.at2 --recipe out/lowpass.json --to csv -o out/again.csv
+
+# 不写文件，只输出处理结果的 JSON 摘要
+xmake run gmtools process record.at2 --crop 1:5000
 ```
 
 行号、列号和通道编号都从 1 开始。首末行均包含在数据范围内。`--dt` 和 `--fs` 互斥。`--input-unit` 解释或覆盖输入单位，保留现有样本值。`--output-unit` 在同一物理量内换算，重力加速度采用 `1 g = 9.80665 m/s² = 980.665 cm/s²`。已知单位、采样间隔或物理量被覆盖时可以在诊断及来源字段中查看相应记录。`--numeric-factor` 明确指定样本缩放，与解释输入单位及导出单位换算分别处理。
@@ -269,6 +286,30 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 
 `--type` 取 `stats`、`intensity`、`fft`、`amplitude`、`fas`、`psd`、`response`。`stats` 与 `intensity` 默认把 JSON 写到标准输出；不可用的指标写成 `null`，配套的 `*_estimated` 标志说明是否为积分估计；频谱与反应谱必须用 `-o` 指定 CSV，已有目标需 `--overwrite`。CSV 首行为 `# GMTools analysis 1`，次行为记录通道、物理量、单位、窗、分段、FFT 长度与方法的注释行；按 `#` 跳过注释即可用任意表格程序读取。计算始终使用完整样本，界面上的抽稀只影响显示。
 
+## 信号处理
+
+`process` 与 GUI 的信号处理窗口在**内存快照**上执行有序步骤，从不修改磁盘原文件，也不隐式改变主窗口中用于转换的波形。所有选中通道要么全部成功、要么不输出任何结果；取消同样不保留部分通道。
+
+支持的操作（按命令行出现顺序执行，可用配方文件固定顺序）：
+
+| 步骤 | 参数 | 说明 |
+| --- | --- | --- |
+| `crop` | `--crop FIRST:LAST` | 1 起始的样本号，或含小数点/指数的秒数（自首样本起算），两端包含 |
+| `remove_mean` | `--remove-mean` | 常数去均值 |
+| `detrend` | `--detrend 0\|1` | 常数或线性最小二乘去趋势（中心化时间） |
+| `filter` | `--filter-mode lowpass\|highpass\|bandpass\|bandstop`、`--filter-order 1..4`、`--filter-low`、`--filter-high`、`--filter-causal` | Butterworth，默认零相位（正反向各一次）；截止频率须低于 Nyquist |
+| `integrate` | `--integrate`、`--initial-value` | 累积梯形积分；先换算到 SI，输出速度（m/s）或位移（m） |
+| `differentiate` | `--differentiate` | 同长度中心差分，首末点用单侧差商；输出加速度或速度（SI） |
+| `resample` | `--resample HZ` | 基础线性插值；降采样前做 4 阶零相位低通，截止为新 Nyquist 的 80% |
+
+积分与微分要求已知且匹配的工程单位、合法采样间隔与至少两个有限样本；counts 和未知物理量会被明确拒绝。位移不再继续积分，加速度不再微分。积分后可以在后续步骤中继续积分得到更高一级物理量（例如“积分 → 线性去趋势 → 积分 → 线性去趋势”用于位移估计）。积分得到的峰值属于估计值，不能与直接测量的峰值混为一谈。
+
+重采样以原首样本为零时刻建立新网格：`N_new = floor(D·fs_new + tol) + 1`，其中 `D = (N−1)·dt`；不为凑末端而改动 `dt`，也不补造样本。首末样本时间、物理量与幅值单位保持不变，`dt`、样本数和实际末端随时间变化，界面摘要会给出末端时间变化。采样率比限制在 `[1/8, 8]`，单通道输出上限 1000 万点。第一版线性插值不增加真实带宽，降采样只是基础抗混叠，不宣称科研级精度。
+
+- **配方文件**：`--save-recipe FILE` 与 `--recipe FILE` 使用 `kind = "gmtools-processing-recipe"`、`schema_version = 1` 的严格 JSON；未知字段、重复键、越界参数会被拒绝。配方只保存处理步骤，不保存路径、覆盖许可或通道身份。配方与内联步骤不能同时给出。
+- **输出**：`--to` 与 `-o` 必须成对出现，复用现有 Writer、单位换算、暂存与发布规则；目标已存在时需 `--overwrite`，源文件本身永不覆盖。省略写出参数时打印 JSON 摘要。
+- **步骤历史**：每个处理结果在 `history.processing.steps` 中记录每一步的操作名、实现名、实际参数及输入/输出摘要，可以直接检查是否发生了隐式标定、滤波或单位换算。
+
 ## GUI
 
 1. 点击 **Open file**、按 `Ctrl+O` 或拖入单个文件。解析窗口支持自动识别或手动选格式。
@@ -280,6 +321,8 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 6. **Settings** 调整语言、主题和记忆选项，**Batch conversion**（`Ctrl+B`）打开批量窗口。批量窗口显示文件表、预设、输入参数、通道筛选、输出目录与覆盖开关；**Add files / Add directory** 去重后加入列表，目录按文件名模式筛选且默认不递归；也可以把多个文件或目录拖入批量窗口。开始前会确认文件数、输出目录与命名规则。运行期间只能停止或关闭详情，关闭请求走安全停止；结束后列出每个文件的状态、写出数量与诊断，并可打开输出目录。
 
 7. 选中通道后点击 **Data analysis**（`Ctrl+Shift+D`）打开分析窗口。窗口内可在同一记录的通道之间切换，**Time history / Spectrum / Response spectrum / Engineering parameters** 四页分别显示时程与峰值、频谱参数与结果、反应谱参数与五类谱、统计与强度指标。频谱和反应谱按需计算并在后台执行，运行期间不能关闭窗口；曲线支持滚轮缩放、左键拖动平移、双击恢复全范围，光标显示最近点的坐标。**Export data** 写出与屏幕抽稀无关的完整 CSV/JSON，**Save image** 保存当前图的 PNG。分析不会改变通道样本、单位或导出勾选。
+
+8. 选中通道后点击 **Signal processing**（`Ctrl+Shift+P`）打开信号处理窗口。左侧按顺序编辑步骤（截取、去均值、去趋势、Butterworth 滤波、积分、微分、重采样），可以载入或保存配方；右侧 **Comparison** 叠加原始与处理后时程，**Spectrum** 对比两者的频谱，**Summary** 列出采样信息、实际参数与诊断。参数或步骤改动后旧结果失效并提示重新计算。**Analyze processed** 把结果交给数据分析窗口，**Export processed** 复用转换导出流程，**Save image** 保存当前图。计算在后台执行，可取消；关闭窗口会先请求取消。窗口使用导入记录的快照，主窗口换文件或编辑不会影响它。
 
 读取、解析、波形概览计算、批量、分析与导出在后台执行；执行期间显示忙碌指示，禁止替换记录、编辑及关闭正在工作的窗口。打开新文件或重新解释文件时会重置覆盖开关，有未全部导出的通道编辑时会提示。窗口尺寸、面板比例及最近使用目录保存在本机 Qt 设置中。界面按启动时的系统配色选择浅色或深色主题。
 
@@ -296,6 +339,8 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 第四阶段加入界面国际化、程序设置、转换预设与顺序批量转换。实施范围见[第四阶段开发文档](docs/6.GMTOOLS_PHASE4_DEVELOPMENT.md)，当前构建、运行与未完成项见[第四阶段验收记录](docs/validation/GMTOOLS_PHASE4_RESULTS.md)。
 
 第五阶段加入时域统计、强度指标、频谱与反应谱，以及 GUI 数据分析窗口和 `analyze` 命令；同时修复多通道发布、通道筛选、预设事务化等遗留问题。实施范围见[第五阶段开发文档](docs/7.GMTOOLS_PHASE5_DEVELOPMENT.md)，当前构建、运行与未完成项见[第五阶段验收记录](docs/validation/GMTOOLS_PHASE5_RESULTS.md)，算法来源与许可见[分析算法来源](docs/analysis_sources.md)。
+
+第七阶段加入基础信号处理：时程截取、去均值、线性去趋势、Butterworth 滤波、积分、微分、基础重采样、处理配方、独立处理窗口与 `process` 命令，并修复对数轴范围、对数平移、Welch 段长、非有限结果、显式通道优先等遗留问题。实施范围见[第七阶段开发文档](docs/9.GMTOOLS_PHASE7_DEVELOPMENT.md)，当前构建、运行与未完成项见[第七阶段验收记录](docs/validation/GMTOOLS_PHASE7_RESULTS.md)，算法来源与许可见[处理算法来源](docs/processing_sources.md)。
 
 第六阶段恢复标准 miniSEED 的默认构建（源码回退、缓存与显式 SDK），补齐分析导出保护、强度指标分段可用性、PSD-only Welch、反应谱网格校验与取消检查点，并重写分析与绘图的范围约束、交互、抽稀与刻度。实施范围见[第六阶段开发文档](docs/8.GMTOOLS_PHASE6_DEVELOPMENT.md)，当前构建、运行与未完成项见[第六阶段验收记录](docs/validation/GMTOOLS_PHASE6_RESULTS.md)。
 

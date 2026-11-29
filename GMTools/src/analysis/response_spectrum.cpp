@@ -173,6 +173,18 @@ ResponseSpectrum calculate_response_spectrum(const Trace& trace, const ResponseS
         result.sa[p] = sa;
         result.psv[p] = omega * sd;
         result.psa[p] = omega * omega * sd;
+        if (!std::isfinite(result.psv[p]) || !std::isfinite(result.psa[p])) {
+            detail::error(diagnostics, trace.name,
+                          "the pseudovelocity or pseudoacceleration is not representable at period " +
+                              std::to_string(period) + " s");
+            result.period_seconds.clear();
+            result.sd.clear();
+            result.sv.clear();
+            result.sa.clear();
+            result.psv.clear();
+            result.psa.clear();
+            return result;
+        }
     }
     result.points = points;
     result.available = true;

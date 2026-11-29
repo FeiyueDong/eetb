@@ -38,8 +38,9 @@ struct IntensityOptions {
 };
 
 // Engineering peak and energy measures. Peak values are always in SI units
-// (m/s², m/s, m) and only exist when the current samples are accelerations with
-// a known engineering unit and a valid sampling interval.
+// (m/s², m/s, m). Each quantity supplies its own peak directly; CAV, Arias
+// intensity and the significant durations need an acceleration channel with a
+// valid sampling interval, and integrated peaks are flagged as estimates.
 struct IntensityMeasures {
     bool available{};
     Unit source_unit{Unit::Unknown};
