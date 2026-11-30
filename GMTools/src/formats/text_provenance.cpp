@@ -1,6 +1,7 @@
 #include "text_provenance.hpp"
 #include "../core/detail.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -84,6 +85,41 @@ void read_text_provenance(const Json& p, Trace& trace) {
             const auto factor = checked_factor(step);
             known.push_back({{"type", type}, {"factor", factor}});
             attrs["history.last_numeric_factor"] = number(factor);
+        } else if (type == "processing" || type == "archive") {
+            // Processing events are facts about a derived result. They are kept
+            // verbatim so a later export cannot lose or reapply them.
+            known.push_back(step);
+            if (type == "archive") {
+                // An archived calibration documents how a counts record became a
+                // physical one. It is history, not a live transformation: the
+                // stored samples are already physical and must not be scaled again.
+                const auto archived = [&step](const char* key) -> std::string {
+                    const auto field = step.find(key);
+                    return field != step.end() && field->is_string() ? field->get<std::string>() : std::string{};
+                };
+                const std::string source = archived("calibration_source");
+                const std::string factor = archived("calibration_factor");
+                const std::string unit = archived("calibration_unit");
+                if (!source.empty())
+                    attrs["history.calibration.source"] = source;
+                if (!factor.empty())
+                    attrs["history.calibration.factor"] = factor;
+                if (!unit.empty())
+                    attrs["history.calibration.unit"] = unit;
+                const std::string scale = archived("numeric_factor");
+                if (!scale.empty())
+                    attrs["history.last_numeric_factor"] = scale;
+            }
+            if (type == "processing") {
+                Json history = attrs.contains("history.processing.steps")
+                                   ? Json::parse(attrs.at("history.processing.steps"))
+                                   : Json::array();
+                if (!history.is_array())
+                    history = Json::array();
+                if (std::find(history.begin(), history.end(), step) == history.end())
+                    history.push_back(step);
+                attrs["history.processing.steps"] = history.dump();
+            }
         } else if (type == "unit_conversion") {
             const auto from = checked_unit(step, "from");
             const auto to = checked_unit(step, "to");
@@ -116,6 +152,19 @@ void write_text_provenance(Json& header, const Trace& trace) {
         steps.push_back({{"type", "scale"}, {"factor", recorded_factor(attrs, "text.numeric_factor")}});
     if (attrs.contains("output.converted_from"))
         steps.push_back({{"type", "unit_conversion"}, {"from", attrs.at("output.converted_from")}, {"to", name(trace.unit)}});
+    // Processing events live in their own log; append the ones not yet copied
+    // into the ordered step list so a round trip never duplicates them.
+    if (const auto found = attrs.find("history.processing.steps"); found != attrs.end()) {
+        const Json processing = Json::parse(found->second, nullptr, false);
+        if (processing.is_array()) {
+            for (const Json& event : processing) {
+                if (!event.is_object())
+                    continue;
+                if (std::find(steps.begin(), steps.end(), event) == steps.end())
+                    steps.push_back(event);
+            }
+        }
+    }
     if (!steps.empty())
         p["steps"] = std::move(steps);
 

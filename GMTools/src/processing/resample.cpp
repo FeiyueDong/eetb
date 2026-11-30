@@ -62,7 +62,7 @@ OperationOutcome apply_resample(const Trace& input, const ResampleOptions& optio
         double cutoff = 0.8 * 0.5 * options.target_sampling_rate_hz;
         if (cutoff < 0.5 * old_rate) {
             const std::optional<FilterCoefficients> coefficients =
-                design_butterworth(FilterMode::LowPass, 4, cutoff, cutoff, old_rate);
+                design_butterworth(FilterMode::LowPass, 4, cutoff, 0.0, 0.0, old_rate);
             if (!coefficients) {
                 outcome.error = "the anti-alias filter is not representable for these rates";
                 return outcome;

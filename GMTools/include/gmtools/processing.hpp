@@ -26,8 +26,6 @@ struct CropOptions {
     std::optional<double> end_seconds;
 };
 
-struct RemoveMeanOptions {};
-
 // Only a linear trend is supported in v1.
 struct DetrendOptions {
     int order{1};
@@ -38,8 +36,11 @@ enum class FilterMode { LowPass, HighPass, BandPass, BandStop };
 struct ButterworthOptions {
     FilterMode mode{FilterMode::BandPass};
     int order{2};            // Butterworth prototype order, 1..4
-    double low_hz{0.1};      // used by highpass, bandpass and bandstop
-    double high_hz{20.0};    // used by lowpass, bandpass and bandstop
+    // Low-pass and high-pass filters use the single cutoff below. Band-pass and
+    // band-stop filters use the two edges; the unused field is ignored.
+    double cutoff_hz{0.0};
+    double low_hz{0.1};
+    double high_hz{20.0};
     bool zero_phase{true};
 };
 
@@ -60,7 +61,7 @@ struct ResampleOptions {
     ResampleMethod method{ResampleMethod::LinearV1};
 };
 
-using ProcessingOperation = std::variant<CropOptions, RemoveMeanOptions, DetrendOptions, ButterworthOptions,
+using ProcessingOperation = std::variant<CropOptions, DetrendOptions, ButterworthOptions,
                                          IntegrationOptions, DifferentiationOptions, ResampleOptions>;
 
 struct ProcessingRecipe {

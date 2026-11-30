@@ -2,9 +2,11 @@
 
 #include "plot_range.hpp"
 
+#include <QPixmap>
 #include <QPointF>
 #include <QWidget>
 
+#include <cstddef>
 #include <vector>
 
 class QMouseEvent;
@@ -24,6 +26,11 @@ struct CurveSeries {
 // pan are handled by AxisView so every plot shares the same constraints:
 // the view can never invert, never shrink below the configured minimum span
 // and never leave the complete data range.
+//
+// Drawing is split into a cached static layer (axes, grid, curves and legend)
+// and a dynamic layer (crosshair and readout). The static layer is rebuilt only
+// when the view, the size, the visibility, a logarithmic flag or the data
+// changes, so hovering never re-samples a 240000-point record.
 class AnalysisPlot final : public QWidget {
     Q_OBJECT
 public:
@@ -36,13 +43,17 @@ public:
     bool log_x() const { return x_axis_.logarithmic; }
     bool log_y() const { return y_axis_.logarithmic; }
     void set_empty_text(QString text);
-    // Draws a small legend in the plot corner when two or more curves are set.
-    void set_show_legend(bool enabled) { show_legend_ = enabled; }
+    // Draws a clickable legend when two or more curves are set.
+    void set_show_legend(bool enabled);
     // Minimum visible spans; call after set_series. Zero keeps the default.
     void set_minimum_spans(double x_span, double y_span);
     void reset_view();
     void reset_x();
     void reset_y();
+
+    bool series_visible(std::size_t index) const;
+    void set_series_visible(std::size_t index, bool visible);
+    bool all_series_hidden() const;
 
     QSize minimumSizeHint() const override { return {480, 260}; }
 
@@ -54,6 +65,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent*) override;
     void mouseDoubleClickEvent(QMouseEvent*) override;
     void leaveEvent(QEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
 
 private:
     struct Margin {
@@ -63,6 +75,22 @@ private:
         double bottom{};
     };
 
+    struct SeriesState {
+        CurveSeries data;
+        bool visible{true};
+        bool ordered{true};
+        QColor colour;
+    };
+
+    struct DisplayCache {
+        bool valid{};
+        double low{};
+        double high{};
+        int width{};
+        bool log_x{};
+        std::vector<QPointF> points;
+    };
+
     Margin compute_margin() const;
     QRectF plot_rect() const;
     double to_pixel_x(double value, const QRectF& rect) const;
@@ -70,15 +98,22 @@ private:
     double from_pixel_x(double pixel, const QRectF& rect) const;
     double from_pixel_y(double pixel, const QRectF& rect) const;
     void update_ranges();
+    void update_y_range_from_visible();
     bool apply_log_range(AxisView& axis, bool enabled, double positive_low, double positive_high,
                          double full_low, double full_high);
+    void invalidate_layer();
+    void invalidate_points();
+    const std::vector<QPointF>& points_for(std::size_t index, int width, const QRectF& rect);
+    void draw_static_layer(QPainter&, const QRectF& rect);
     void draw_series(QPainter&, const QRectF& rect);
     void draw_axes(QPainter&, const QRectF& rect);
     void draw_readout(QPainter&, const QRectF& rect);
+    void draw_legend(QPainter&, const QRectF& rect);
+    bool handle_legend_click(const QPointF& point);
     void handle_wheel(QWheelEvent*);
 
-    std::vector<CurveSeries> series_;
-    std::vector<bool> ordered_;
+    std::vector<SeriesState> series_;
+    std::vector<DisplayCache> points_cache_;
     double x_full_low_{0.0};
     double x_full_high_{1.0};
     double y_full_low_{0.0};
@@ -98,6 +133,13 @@ private:
     QPoint cursor_{-1, -1};
     bool cursor_inside_{};
     bool show_legend_{true};
+
+    QPixmap layer_;
+    bool layer_valid_{};
+    std::vector<QRectF> legend_hits_;
+
+    mutable Margin margin_cache_;
+    mutable bool margin_valid_{};
 };
 
 }  // namespace gmtools::gui

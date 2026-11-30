@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QResizeEvent>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -105,6 +106,21 @@ std::vector<Tick> logarithmic_ticks(double lower, double upper) {
     return ticks;
 }
 
+QColor series_colour(const QPalette& palette, std::size_t index) {
+    switch (index) {
+    case 0:
+        return palette.color(QPalette::Highlight).darker(115);
+    case 1:
+        return QColor(0xd8, 0x6b, 0x00);
+    case 2:
+        return QColor(0x2e, 0x7d, 0x32);
+    case 3:
+        return QColor(0xb0, 0x3a, 0x2e);
+    default:
+        return QColor::fromHsvF(static_cast<float>((index * 0.37) - std::floor(index * 0.37)), 0.55f, 0.62f);
+    }
+}
+
 }  // namespace
 
 AnalysisPlot::AnalysisPlot(QWidget* parent) : QWidget(parent) {
@@ -117,14 +133,46 @@ AnalysisPlot::AnalysisPlot(QWidget* parent) : QWidget(parent) {
 }
 
 void AnalysisPlot::set_series(std::vector<CurveSeries> series) {
-    series_ = std::move(series);
+    series_.clear();
+    series_.reserve(series.size());
+    const QPalette pal = palette();
+    for (std::size_t index = 0; index < series.size(); ++index) {
+        SeriesState state;
+        state.ordered = monotonic_x(series[index].x);
+        state.colour = series_colour(pal, index);
+        state.data = std::move(series[index]);
+        series_.push_back(std::move(state));
+    }
+    points_cache_.assign(series_.size(), DisplayCache{});
     update_ranges();
+    invalidate_layer();
     update();
+}
+
+bool AnalysisPlot::series_visible(std::size_t index) const {
+    return index < series_.size() && series_[index].visible;
+}
+
+void AnalysisPlot::set_series_visible(std::size_t index, bool visible) {
+    if (index >= series_.size() || series_[index].visible == visible)
+        return;
+    series_[index].visible = visible;
+    update_y_range_from_visible();
+    apply_log_range(y_axis_, y_axis_.logarithmic, y_positive_low_, y_positive_high_, y_full_low_, y_full_high_);
+    invalidate_layer();
+    update();
+}
+
+bool AnalysisPlot::all_series_hidden() const {
+    if (series_.empty())
+        return false;
+    return std::none_of(series_.begin(), series_.end(), [](const SeriesState& state) { return state.visible; });
 }
 
 void AnalysisPlot::set_axis_titles(QString x_title, QString y_title) {
     x_title_ = std::move(x_title);
     y_title_ = std::move(y_title);
+    invalidate_layer();
     update();
 }
 
@@ -133,17 +181,27 @@ void AnalysisPlot::set_empty_text(QString text) {
     update();
 }
 
+void AnalysisPlot::set_show_legend(bool enabled) {
+    if (show_legend_ == enabled)
+        return;
+    show_legend_ = enabled;
+    invalidate_layer();
+    update();
+}
+
 void AnalysisPlot::set_minimum_spans(double x_span, double y_span) {
     if (x_span > 0.0)
         x_axis_.min_span = x_span;
     if (y_span > 0.0)
         y_axis_.min_span = y_span;
+    invalidate_layer();
     update();
 }
 
 bool AnalysisPlot::set_log_x(bool enabled) {
     const bool applied =
         apply_log_range(x_axis_, enabled, x_positive_low_, x_positive_high_, x_full_low_, x_full_high_);
+    invalidate_layer();
     update();
     return applied;
 }
@@ -151,6 +209,7 @@ bool AnalysisPlot::set_log_x(bool enabled) {
 bool AnalysisPlot::set_log_y(bool enabled) {
     const bool applied =
         apply_log_range(y_axis_, enabled, y_positive_low_, y_positive_high_, y_full_low_, y_full_high_);
+    invalidate_layer();
     update();
     return applied;
 }
@@ -185,71 +244,98 @@ bool AnalysisPlot::apply_log_range(AxisView& axis, bool enabled, double positive
 void AnalysisPlot::reset_view() {
     x_axis_.reset();
     y_axis_.reset();
+    invalidate_layer();
     update();
 }
 
 void AnalysisPlot::reset_x() {
     x_axis_.reset();
+    invalidate_layer();
     update();
 }
 
 void AnalysisPlot::reset_y() {
     y_axis_.reset();
+    invalidate_layer();
     update();
 }
 
 void AnalysisPlot::update_ranges() {
     double x_low = std::numeric_limits<double>::infinity();
     double x_high = -std::numeric_limits<double>::infinity();
-    double y_low = std::numeric_limits<double>::infinity();
-    double y_high = -std::numeric_limits<double>::infinity();
-    double x_positive_low = std::numeric_limits<double>::infinity();
-    double x_positive_high = -std::numeric_limits<double>::infinity();
-    double y_positive_low = std::numeric_limits<double>::infinity();
-    double y_positive_high = -std::numeric_limits<double>::infinity();
-    ordered_.clear();
-    ordered_.reserve(series_.size());
-    for (const CurveSeries& series : series_) {
-        ordered_.push_back(monotonic_x(series.x));
-        const std::size_t count = std::min(series.x.size(), series.y.size());
+    for (const SeriesState& state : series_) {
+        const std::size_t count = std::min(state.data.x.size(), state.data.y.size());
         for (std::size_t i = 0; i < count; ++i) {
-            if (!std::isfinite(series.x[i]) || !std::isfinite(series.y[i]))
+            if (!std::isfinite(state.data.x[i]) || !std::isfinite(state.data.y[i]))
                 continue;
-            x_low = std::min(x_low, series.x[i]);
-            x_high = std::max(x_high, series.x[i]);
-            y_low = std::min(y_low, series.y[i]);
-            y_high = std::max(y_high, series.y[i]);
-            if (series.x[i] > 0.0) {
-                x_positive_low = std::min(x_positive_low, series.x[i]);
-                x_positive_high = std::max(x_positive_high, series.x[i]);
-            }
-            if (series.y[i] > 0.0) {
-                y_positive_low = std::min(y_positive_low, series.y[i]);
-                y_positive_high = std::max(y_positive_high, series.y[i]);
-            }
+            x_low = std::min(x_low, state.data.x[i]);
+            x_high = std::max(x_high, state.data.x[i]);
         }
     }
     if (!(x_high > x_low)) {
         x_low = 0.0;
         x_high = 1.0;
     }
+    x_full_low_ = x_low;
+    x_full_high_ = x_high;
+    x_axis_.set_full(x_full_low_, x_full_high_);
+
+    // The abscissa complete range covers every curve, while the ordinate range
+    // follows the visible subset only.
+    double positive_low = std::numeric_limits<double>::infinity();
+    double positive_high = -std::numeric_limits<double>::infinity();
+    for (const SeriesState& state : series_) {
+        if (!state.visible)
+            continue;
+        const std::size_t count = std::min(state.data.x.size(), state.data.y.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            if (state.data.x[i] <= 0.0 || !std::isfinite(state.data.x[i]))
+                continue;
+            positive_low = std::min(positive_low, state.data.x[i]);
+            positive_high = std::max(positive_high, state.data.x[i]);
+        }
+    }
+    x_positive_low_ = positive_high > positive_low ? positive_low : 0.0;
+    x_positive_high_ = positive_high > positive_low ? positive_high : 0.0;
+    update_y_range_from_visible();
+    apply_log_range(x_axis_, x_axis_.logarithmic, x_positive_low_, x_positive_high_, x_full_low_, x_full_high_);
+    apply_log_range(y_axis_, y_axis_.logarithmic, y_positive_low_, y_positive_high_, y_full_low_, y_full_high_);
+}
+
+void AnalysisPlot::update_y_range_from_visible() {
+    double y_low = std::numeric_limits<double>::infinity();
+    double y_high = -std::numeric_limits<double>::infinity();
+    double positive_low = std::numeric_limits<double>::infinity();
+    double positive_high = -std::numeric_limits<double>::infinity();
+    for (const SeriesState& state : series_) {
+        if (!state.visible)
+            continue;
+        const std::size_t count = std::min(state.data.x.size(), state.data.y.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!std::isfinite(state.data.x[i]) || !std::isfinite(state.data.y[i]))
+                continue;
+            y_low = std::min(y_low, state.data.y[i]);
+            y_high = std::max(y_high, state.data.y[i]);
+            if (state.data.y[i] > 0.0) {
+                positive_low = std::min(positive_low, state.data.y[i]);
+                positive_high = std::max(positive_high, state.data.y[i]);
+            }
+        }
+    }
     if (!(y_high > y_low)) {
-        // A constant or single-valued curve still gets a readable window.
         const double centre = std::isfinite(y_low) ? y_low : 0.0;
         const double pad = std::max(std::abs(centre), 1.0) * 0.05;
         y_low = centre - pad;
         y_high = centre + pad;
     }
-    x_full_low_ = x_low;
-    x_full_high_ = x_high;
     y_full_low_ = y_low;
     y_full_high_ = y_high;
-    x_positive_low_ = x_positive_high > x_positive_low ? x_positive_low : 0.0;
-    x_positive_high_ = x_positive_high > x_positive_low ? x_positive_high : 0.0;
-    y_positive_low_ = y_positive_high > y_positive_low ? y_positive_low : 0.0;
-    y_positive_high_ = y_positive_high > y_positive_low ? y_positive_high : 0.0;
-    apply_log_range(x_axis_, x_axis_.logarithmic, x_positive_low_, x_positive_high_, x_full_low_, x_full_high_);
-    apply_log_range(y_axis_, y_axis_.logarithmic, y_positive_low_, y_positive_high_, y_full_low_, y_full_high_);
+    y_positive_low_ = positive_high > positive_low ? positive_low : 0.0;
+    y_positive_high_ = positive_high > positive_low ? positive_high : 0.0;
+    if (!all_series_hidden())
+        y_axis_.set_full(y_full_low_, y_full_high_);
+    else
+        y_axis_.set_full(0.0, 1.0);
 }
 
 AnalysisPlot::Margin AnalysisPlot::compute_margin() const {
@@ -268,11 +354,13 @@ AnalysisPlot::Margin AnalysisPlot::compute_margin() const {
     if (!y_title_.isEmpty())
         margin.bottom += metrics.height() * 0.2;
     margin.left = 12.0 + widest + metrics.height() * (y_title_.isEmpty() ? 0.9 : 2.1);
+    margin_cache_ = margin;
+    margin_valid_ = true;
     return margin;
 }
 
 QRectF AnalysisPlot::plot_rect() const {
-    const Margin margin = compute_margin();
+    const Margin margin = margin_valid_ ? margin_cache_ : compute_margin();
     QRectF rect = QRectF(this->rect()).adjusted(margin.left, margin.top, -margin.right, -margin.bottom);
     if (rect.width() < 1.0 || rect.height() < 1.0)
         return QRectF();
@@ -309,6 +397,32 @@ double AnalysisPlot::from_pixel_y(double pixel, const QRectF& rect) const {
     return y_axis_.inverse(low + fraction * (high - low));
 }
 
+void AnalysisPlot::invalidate_layer() {
+    layer_valid_ = false;
+    margin_valid_ = false;
+}
+
+void AnalysisPlot::invalidate_points() {
+    for (DisplayCache& cache : points_cache_)
+        cache.valid = false;
+    invalidate_layer();
+}
+
+const std::vector<QPointF>& AnalysisPlot::points_for(std::size_t index, int width, const QRectF&) {
+    DisplayCache& cache = points_cache_[index];
+    const SeriesState& state = series_[index];
+    if (cache.valid && cache.width == width && cache.log_x == x_axis_.logarithmic &&
+        cache.low == x_axis_.view_min && cache.high == x_axis_.view_max)
+        return cache.points;
+    cache.points = display_points(state.data.x, state.data.y, x_axis_, width, state.ordered);
+    cache.valid = true;
+    cache.width = width;
+    cache.log_x = x_axis_.logarithmic;
+    cache.low = x_axis_.view_min;
+    cache.high = x_axis_.view_max;
+    return cache.points;
+}
+
 void AnalysisPlot::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
@@ -322,9 +436,26 @@ void AnalysisPlot::paintEvent(QPaintEvent*) {
     const QRectF area = plot_rect();
     if (area.isEmpty())
         return;
-    draw_axes(painter, area);
-    draw_series(painter, area);
+    const qreal ratio = devicePixelRatioF();
+    const QSize pixel_size(std::max(1, static_cast<int>(std::lround(width() * ratio))),
+                           std::max(1, static_cast<int>(std::lround(height() * ratio))));
+    if (!layer_valid_ || layer_.size() != pixel_size) {
+        layer_ = QPixmap(pixel_size);
+        layer_.setDevicePixelRatio(ratio);
+        layer_.fill(Qt::transparent);
+        QPainter layer_painter(&layer_);
+        layer_painter.setRenderHint(QPainter::Antialiasing, true);
+        draw_static_layer(layer_painter, area);
+        layer_valid_ = true;
+    }
+    painter.drawPixmap(0, 0, layer_);
     draw_readout(painter, area);
+}
+
+void AnalysisPlot::draw_static_layer(QPainter& painter, const QRectF& rect) {
+    draw_axes(painter, rect);
+    draw_series(painter, rect);
+    draw_legend(painter, rect);
 }
 
 void AnalysisPlot::draw_axes(QPainter& painter, const QRectF& rect) {
@@ -392,47 +523,39 @@ void AnalysisPlot::draw_axes(QPainter& painter, const QRectF& rect) {
     }
 }
 
-QColor series_colour(const QPalette& palette, std::size_t index) {
-    switch (index) {
-    case 0:
-        return palette.color(QPalette::Highlight).darker(115);
-    case 1:
-        return QColor(0xd8, 0x6b, 0x00);
-    case 2:
-        return QColor(0x2e, 0x7d, 0x32);
-    case 3:
-        return QColor(0xb0, 0x3a, 0x2e);
-    default:
-        return QColor::fromHsvF(static_cast<float>((index * 0.37) - std::floor(index * 0.37)), 0.55f, 0.62f);
-    }
-}
-
 void AnalysisPlot::draw_series(QPainter& painter, const QRectF& rect) {
     painter.save();
     painter.setClipRect(rect.adjusted(-1, -1, 1, 1));
     const int width = std::max(1, static_cast<int>(rect.width()));
     for (std::size_t index = 0; index < series_.size(); ++index) {
-        const QColor colour = series_colour(palette(), index);
-        painter.setPen(QPen(colour, 1.4));
-        const CurveSeries& series = series_[index];
-        const bool ordered = index < ordered_.size() && ordered_[index];
-        const std::vector<QPointF> points = display_points(series.x, series.y, x_axis_, width, ordered);
-        QPainterPath path;
-        bool drawing = false;
+        if (!series_[index].visible)
+            continue;
+        const QColor colour = series_[index].colour;
+        // A cosmetic one-pixel pen keeps long polylines fast: Qt's stroker is
+        // dramatically slower for wide, non-cosmetic pen outlines on paths with
+        // thousands of segments.
+        QPen pen(colour);
+        pen.setWidthF(0.0);
+        pen.setCosmetic(true);
+        painter.setPen(pen);
+        const std::vector<QPointF>& points = points_for(index, width, rect);
+        QPolygonF polyline;
+        polyline.reserve(static_cast<int>(points.size()));
+        const auto flush = [&painter, &polyline] {
+            if (polyline.size() >= 2)
+                painter.drawPolyline(polyline);
+            else if (polyline.size() == 1)
+                painter.drawPoint(polyline.front());
+            polyline.clear();
+        };
         for (const QPointF& point : points) {
             if (!std::isfinite(point.y())) {
-                drawing = false;
+                flush();
                 continue;
             }
-            const QPointF mapped(to_pixel_x(point.x(), rect), to_pixel_y(point.y(), rect));
-            if (!drawing) {
-                path.moveTo(mapped);
-                drawing = true;
-            } else {
-                path.lineTo(mapped);
-            }
+            polyline.append(QPointF(to_pixel_x(point.x(), rect), to_pixel_y(point.y(), rect)));
         }
-        painter.drawPath(path);
+        flush();
         if (points.size() == 1 && std::isfinite(points.front().y())) {
             const QPointF mapped(to_pixel_x(points.front().x(), rect), to_pixel_y(points.front().y(), rect));
             painter.setBrush(colour);
@@ -440,57 +563,110 @@ void AnalysisPlot::draw_series(QPainter& painter, const QRectF& rect) {
             painter.setBrush(Qt::NoBrush);
         }
     }
-    if (show_legend_ && series_.size() > 1) {
-        const QFontMetricsF metrics(painter.font());
-        double width_needed = 0.0;
-        for (const CurveSeries& series : series_)
-            width_needed = std::max(width_needed, metrics.horizontalAdvance(series.label));
-        const double box_width = width_needed + 34.0;
-        const double box_height = series_.size() * (metrics.height() + 2.0) + 10.0;
-        QRectF box(rect.right() - box_width - 8.0, rect.top() + 8.0, box_width, box_height);
-        painter.setPen(QPen(palette().color(QPalette::Mid), 1.0));
-        painter.setBrush(QColor(palette().color(QPalette::Base).red(), palette().color(QPalette::Base).green(),
-                                palette().color(QPalette::Base).blue(), 220));
-        painter.drawRoundedRect(box, 4.0, 4.0);
-        painter.setBrush(Qt::NoBrush);
-        double y = box.top() + 5.0;
-        for (std::size_t index = 0; index < series_.size(); ++index) {
-            painter.setPen(QPen(series_colour(palette(), index), 2.0));
-            painter.drawLine(QPointF(box.left() + 6.0, y + metrics.height() * 0.55),
-                             QPointF(box.left() + 24.0, y + metrics.height() * 0.55));
-            painter.setPen(palette().color(QPalette::WindowText));
-            painter.drawText(QPointF(box.left() + 28.0, y + metrics.ascent()), series_[index].label);
-            y += metrics.height() + 2.0;
-        }
-    }
     painter.restore();
+}
+
+void AnalysisPlot::draw_legend(QPainter& painter, const QRectF& rect) {
+    legend_hits_.clear();
+    if (!show_legend_ || series_.size() < 2)
+        return;
+    const QFontMetricsF metrics(painter.font());
+    double width_needed = 0.0;
+    for (const SeriesState& state : series_)
+        width_needed = std::max(width_needed, metrics.horizontalAdvance(state.data.label));
+    const double row = metrics.height() + 2.0;
+    const double box_width = width_needed + 44.0;
+    const double box_height = static_cast<double>(series_.size()) * row + 10.0;
+    const QRectF box(rect.right() - box_width - 8.0, rect.top() + 8.0, box_width, box_height);
+    painter.setPen(QPen(palette().color(QPalette::Mid), 1.0));
+    painter.setBrush(QColor(palette().color(QPalette::Base).red(), palette().color(QPalette::Base).green(),
+                            palette().color(QPalette::Base).blue(), 220));
+    painter.drawRoundedRect(box, 4.0, 4.0);
+    painter.setBrush(Qt::NoBrush);
+    double y = box.top() + 5.0;
+    for (std::size_t index = 0; index < series_.size(); ++index) {
+        const SeriesState& state = series_[index];
+        const QRectF row_rect(box.left() + 2.0, y, box.width() - 4.0, row);
+        legend_hits_.push_back(row_rect);
+        QColor colour = state.colour;
+        if (!state.visible)
+            colour.setAlpha(90);
+        painter.setPen(QPen(colour, 2.0));
+        painter.drawLine(QPointF(box.left() + 6.0, y + metrics.height() * 0.55),
+                         QPointF(box.left() + 24.0, y + metrics.height() * 0.55));
+        QFont label_font = painter.font();
+        label_font.setStrikeOut(!state.visible);
+        painter.setFont(label_font);
+        painter.setPen(state.visible ? palette().color(QPalette::WindowText)
+                                     : palette().color(QPalette::Mid));
+        painter.drawText(QPointF(box.left() + 28.0, y + metrics.ascent()), state.data.label);
+        painter.setFont(QFont{});
+        y += row;
+    }
+}
+
+bool AnalysisPlot::handle_legend_click(const QPointF& point) {
+    for (std::size_t index = 0; index < legend_hits_.size(); ++index) {
+        if (!legend_hits_[index].contains(point))
+            continue;
+        set_series_visible(index, !series_[index].visible);
+        return true;
+    }
+    return false;
 }
 
 void AnalysisPlot::draw_readout(QPainter& painter, const QRectF& rect) {
     if (!cursor_inside_ || series_.empty())
         return;
-    const CurveSeries& series = series_.front();
-    const double x_value = from_pixel_x(cursor_.x(), rect);
-    std::optional<std::size_t> index;
-    if (!ordered_.empty() && ordered_.front()) {
-        index = nearest_visible(series.x, x_axis_, x_value);
-    } else {
-        // Unordered curves are rare; a bounded scan over the visible range keeps
-        // the readout correct without assuming sorted abscissae.
-        for (std::size_t i = 0; i < series.x.size() && i < series.y.size(); ++i) {
-            if (!std::isfinite(series.x[i]) || !std::isfinite(series.y[i]))
+
+    struct Candidate {
+        std::size_t series{};
+        std::size_t index{};
+        double distance{std::numeric_limits<double>::infinity()};
+    };
+    std::optional<Candidate> best;
+    const double target = x_axis_.transform(from_pixel_x(cursor_.x(), rect));
+    for (std::size_t s = 0; s < series_.size(); ++s) {
+        const SeriesState& state = series_[s];
+        if (!state.visible)
+            continue;
+        const std::size_t count = std::min(state.data.x.size(), state.data.y.size());
+        if (count == 0)
+            continue;
+        std::size_t index = 0;
+        if (state.ordered) {
+            const auto found = nearest_visible(state.data.x, x_axis_, from_pixel_x(cursor_.x(), rect));
+            if (!found)
                 continue;
-            if (!x_axis_.contains(series.x[i]))
+            index = *found;
+        } else {
+            bool found = false;
+            for (std::size_t i = 0; i < count; ++i) {
+                if (!std::isfinite(state.data.x[i]) || !std::isfinite(state.data.y[i]) ||
+                    !x_axis_.contains(state.data.x[i]))
+                    continue;
+                if (!found ||
+                    std::abs(x_axis_.transform(state.data.x[i]) - target) <
+                        std::abs(x_axis_.transform(state.data.x[index]) - target)) {
+                    index = i;
+                    found = true;
+                }
+            }
+            if (!found)
                 continue;
-            if (!index || std::abs(x_axis_.transform(series.x[i]) - x_axis_.transform(x_value)) <
-                              std::abs(x_axis_.transform(series.x[*index]) - x_axis_.transform(x_value)))
-                index = i;
         }
+        if (index >= state.data.y.size() || !std::isfinite(state.data.y[index]))
+            continue;
+        const double distance = std::abs(x_axis_.transform(state.data.x[index]) - target);
+        if (!best || distance < best->distance)
+            best = Candidate{s, index, distance};
     }
-    if (!index || *index >= series.y.size() || !std::isfinite(series.y[*index]))
+    if (!best)
         return;
-    const double px = to_pixel_x(series.x[*index], rect);
-    const double py = to_pixel_y(series.y[*index], rect);
+
+    const SeriesState& state = series_[best->series];
+    const double px = to_pixel_x(state.data.x[best->index], rect);
+    const double py = to_pixel_y(state.data.y[best->index], rect);
     const QPalette pal = palette();
     painter.save();
     painter.setClipRect(rect);
@@ -500,15 +676,15 @@ void AnalysisPlot::draw_readout(QPainter& painter, const QRectF& rect) {
     painter.drawLine(QPointF(rect.left(), py), QPointF(rect.right(), py));
     painter.restore();
 
-    const QString text = QStringLiteral("%1\n%2")
-                             .arg(x_title_.isEmpty() ? QString::number(series.x[*index], 'g', 8)
-                                                     : QStringLiteral("%1 = %2").arg(x_title_,
-                                                                                     QString::number(series.x[*index], 'g', 8)))
-                             .arg(y_title_.isEmpty() ? QString::number(series.y[*index], 'g', 8)
-                                                     : QStringLiteral("%1 = %2").arg(y_title_,
-                                                                                     QString::number(series.y[*index], 'g', 8)));
+    const QString x_value = QString::number(state.data.x[best->index], 'g', 8);
+    const QString y_value = QString::number(state.data.y[best->index], 'g', 8);
+    QString text = QStringLiteral("%1\n%2")
+                       .arg(x_title_.isEmpty() ? x_value : QStringLiteral("%1 = %2").arg(x_title_, x_value))
+                       .arg(y_title_.isEmpty() ? y_value : QStringLiteral("%1 = %2").arg(y_title_, y_value));
+    if (series_.size() > 1)
+        text = state.data.label + QLatin1Char('\n') + text;
     const QFontMetricsF metrics(font());
-    const QRectF box = metrics.boundingRect(QRectF(0, 0, 320, 200), Qt::AlignLeft, text).adjusted(-6, -4, 6, 4);
+    const QRectF box = metrics.boundingRect(QRectF(0, 0, 320, 260), Qt::AlignLeft, text).adjusted(-6, -4, 6, 4);
     QPointF origin(px + 12, py - box.height() - 10);
     if (origin.x() + box.width() > rect.right())
         origin.setX(px - box.width() - 12);
@@ -545,8 +721,10 @@ void AnalysisPlot::handle_wheel(QWheelEvent* event) {
                                                       : 0.5 * (y_axis_.view_min + y_axis_.view_max);
         changed |= y_axis_.zoom(anchor, factor);
     }
-    if (changed)
+    if (changed) {
+        invalidate_layer();
         update();
+    }
     event->accept();
 }
 
@@ -554,9 +732,18 @@ void AnalysisPlot::wheelEvent(QWheelEvent* event) {
     handle_wheel(event);
 }
 
+void AnalysisPlot::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    invalidate_layer();
+}
+
 void AnalysisPlot::mousePressEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) {
         QWidget::mousePressEvent(event);
+        return;
+    }
+    if (handle_legend_click(event->position())) {
+        event->accept();
         return;
     }
     dragging_ = true;
@@ -575,8 +762,10 @@ void AnalysisPlot::mouseMoveEvent(QMouseEvent* event) {
             changed |= x_axis_.pan(-static_cast<double>(delta.x()) / rect.width());
         if (drag_both_ && delta.y() != 0)
             changed |= y_axis_.pan(static_cast<double>(delta.y()) / rect.height());
-        if (changed)
+        if (changed) {
+            invalidate_layer();
             update();
+        }
         return;
     }
     cursor_ = event->pos();

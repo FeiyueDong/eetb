@@ -187,19 +187,20 @@ std::size_t filter_padding_length(const FilterCoefficients& coefficients) {
     return 3 * std::max(coefficients.a.size(), coefficients.b.size());
 }
 
-std::optional<FilterCoefficients> design_butterworth(FilterMode mode, int order, double low_hz, double high_hz,
-                                                     double sampling_rate_hz) {
-    const double low = low_hz > 0.0 ? low_hz : high_hz;
-    const double high = high_hz > 0.0 ? high_hz : low_hz;
+std::optional<FilterCoefficients> design_butterworth(FilterMode mode, int order, double cutoff_hz, double low_hz,
+                                                     double high_hz, double sampling_rate_hz) {
+    const double low = low_hz;
+    const double high = high_hz;
     if (order < 1 || order > 4 || !std::isfinite(sampling_rate_hz) || !(sampling_rate_hz > 0.0))
         return std::nullopt;
     const double nyquist = 0.5 * sampling_rate_hz;
     const bool band = mode == FilterMode::BandPass || mode == FilterMode::BandStop;
     if (!band) {
-        const double cutoff = mode == FilterMode::LowPass ? low : high;
-        if (!std::isfinite(cutoff) || !(cutoff > 0.0) || !(cutoff < nyquist))
+        if (!std::isfinite(cutoff_hz) || !(cutoff_hz > 0.0) || !(cutoff_hz < nyquist))
             return std::nullopt;
     } else {
+        if (!std::isfinite(cutoff_hz))
+            return std::nullopt;
         if (!std::isfinite(low) || !std::isfinite(high) || !(low > 0.0) || !(low < nyquist) ||
             !(high > 0.0) || !(high < nyquist) || !(low < high))
             return std::nullopt;
@@ -217,12 +218,12 @@ std::optional<FilterCoefficients> design_butterworth(FilterMode mode, int order,
     std::vector<Complex> analog_zeros;
     double gain = 1.0;
     if (mode == FilterMode::LowPass) {
-        const double omega = std::tan(pi * low / sampling_rate_hz);
+        const double omega = std::tan(pi * cutoff_hz / sampling_rate_hz);
         gain = std::pow(omega, order);
         for (const Complex pole : poles)
             analog_poles.push_back(omega * pole);
     } else if (mode == FilterMode::HighPass) {
-        const double omega = std::tan(pi * high / sampling_rate_hz);
+        const double omega = std::tan(pi * cutoff_hz / sampling_rate_hz);
         for (const Complex pole : poles)
             analog_poles.push_back(omega / pole);
         for (int k = 0; k < order; ++k)

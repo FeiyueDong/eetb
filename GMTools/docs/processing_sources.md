@@ -42,3 +42,13 @@
 - REST 与 MSL 仓库中未找到明确的可再分发授权文件，因此**只参考算法行为，不复制代码**。GMTools 的实现按本文描述独立编写，并用 SciPy/NumPy 作为第三方数值参考验证（见 `docs/validation/GMTOOLS_PHASE7_RESULTS.md`）。
 - REST GUI 的绘图交互仅作行为参考，未复制 GPL/QCustomPlot 代码；GMTools 继续使用自研的 `AnalysisPlot`。
 - 既有依赖：Eigen（MPL-2.0，含少量 BSD 组件）、nlohmann/json（MIT）、libmseed（Apache-2.0）、Qt（LGPL/GPL 双许可，按项目既有方式使用）。重采样与滤波没有新增第三方运行时依赖。
+
+## 第八阶段的契约修正（无新增算法来源）
+
+第八阶段没有引入新的数值算法，只修正了参考实现与项目契约之间的偏差，并补充界面与历史记录：
+
+- **截取**：REST 的截取语义是“时间区间闭区间、首样本为零时刻”。GMTools 现在用 `ceil(t0/dt)`、`floor(t1/dt)` 并带机器精度容差，先校验后转换，避免负数或无符号除法造成的越界；GUI 的“按时间/按样本点”模式与 CLI `--crop-time`/`--crop-samples` 一一对应。
+- **滤波参数**：MSL 的 Butterworth 接口以单截止频率（低通/高通）或 `[low, high]`（带通/带阻）表达。GMTools 沿用同一语义并把它们拆成 `cutoff_hz` 与 `low_hz/high_hz` 两组字段，历史与配方记录实际使用的那一组；带通/带阻仍要求两端都进入历史，不再只记录下界。
+- **去趋势**：REST 的“去均值”等价于零阶去趋势。GMTools 不再保留独立的 `remove_mean` 类型，统一为 `detrend(order=0)`；旧配方与 `--remove-mean` 只作为迁移入口。
+- **历史**：REST/MSL 不定义处理历史的序列化格式。GMTools 的事件序列（`processing`、`calibration`、`scale`、`unit_conversion`、`archive`）与 `provenance.steps` 是本项目自己的契约，`archive` 事件用于“派生结果前归档活动标定”，避免回读时重复标定。
+- **绘图**：REST GUI 的 `docs/developer/gui/plotting.md` 与 `channel_plot.cpp` 只作为行为参考（可见区间、极值分桶、状态身份绑定），GMTools 的缓存、图例显隐与双图比较为独立实现，未复制代码。

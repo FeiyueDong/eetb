@@ -2144,27 +2144,14 @@ Suggestion · </source>
         <translation>截取时程</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="90"/>
-        <source>1:1000 (samples) or 0.5:10.5 (seconds)</source>
-        <translation>1:1000（样本）或 0.5:10.5（秒）</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="91"/>
-        <source>Keep</source>
-        <translation>保留</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="92"/>
-        <source>Ranges are inclusive. Seconds are measured from the first sample.</source>
-        <translation>区间包含两端。秒数从首样本起算。</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="125"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="168"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="244"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="252"/>
         <source>Butterworth filter</source>
         <translation>Butterworth 滤波</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="131"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="174"/>
         <source>low-pass: keeps frequencies below the cutoff
 high-pass: keeps frequencies above the cutoff
 band-pass: keeps frequencies between the limits
@@ -2175,630 +2162,809 @@ band-stop: removes frequencies between the limits</source>
 带阻：去除两个截止频率之间的成分</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="151"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="199"/>
         <source>Zero phase (forward and backward pass)</source>
         <translation>零相位（正反向各滤波一次）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="153"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="107"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="213"/>
         <source>Mode</source>
         <translation>模式</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="154"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="214"/>
         <source>Order</source>
         <translation>阶数</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="155"/>
-        <source>Low cutoff</source>
-        <translation>低截止频率</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="156"/>
-        <source>High cutoff</source>
-        <translation>高截止频率</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="158"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="218"/>
         <source>Cutoffs must stay below the Nyquist frequency. Order 2 is the usual engineering default.</source>
         <translation>截止频率必须低于 Nyquist 频率。工程上通常使用 2 阶。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="179"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="262"/>
         <source>Resample</source>
         <translation>重采样</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="186"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="269"/>
         <source>Target rate</source>
         <translation>目标采样频率</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="187"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="270"/>
         <source>Basic linear interpolation on the new grid. Downsampling first applies a 4th-order zero-phase low-pass at 80% of the new Nyquist frequency.</source>
         <translation>在新网格上做基础线性插值。降采样前先以新 Nyquist 频率的 80% 为截止做 4 阶零相位低通。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="205"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="344"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="288"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="443"/>
         <source>Integrate</source>
         <translation>积分</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="212"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="295"/>
         <source>Initial value</source>
         <translation>初值</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="213"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="296"/>
         <source>Cumulative trapezoidal integration in SI units. A non-zero initial value is only unambiguous when every selected channel has the same input quantity.</source>
         <translation>在 SI 单位下做累积梯形积分。只有当所有选中通道具有相同输入物理量时，非零初值才无歧义。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="231"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="314"/>
         <source>Detrend</source>
         <translation>去趋势</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="234"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="317"/>
         <source>Constant (remove mean)</source>
         <translation>常数（去均值）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="235"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="318"/>
         <source>Linear</source>
         <translation>线性</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="237"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="320"/>
         <source>Model</source>
         <translation>模型</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="253"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="336"/>
         <source>Signal processing · %1</source>
         <translation>信号处理 · %1</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="276"/>
-        <source>Process one channel</source>
-        <translation>处理单个通道</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="283"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="366"/>
         <source>Channel</source>
         <translation>通道</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="289"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="373"/>
+        <source>Channels to process</source>
+        <translation>要处理的通道</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="379"/>
+        <source>All</source>
+        <translation>全部</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="380"/>
+        <source>None</source>
+        <translation>无</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="387"/>
         <source>Source file: %1</source>
         <translation>源文件：%1</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="291"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="389"/>
         <source>The processing window works on a snapshot; the file on disk is never modified.</source>
         <translation>处理窗口基于快照工作，磁盘上的文件不会被修改。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="300"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="398"/>
         <source>Steps</source>
         <translation>步骤</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="308"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="406"/>
         <source>Add step</source>
         <translation>添加步骤</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="315"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="413"/>
         <source>Crop…</source>
         <translation>截取…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="323"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="530"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="421"/>
         <source>Remove mean</source>
         <translation>去均值</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="328"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="427"/>
         <source>Detrend…</source>
         <translation>去趋势…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="336"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="435"/>
         <source>Butterworth filter…</source>
         <translation>Butterworth 滤波…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="356"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="365"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="455"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="464"/>
         <source>Differentiate</source>
         <translation>微分</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="361"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="460"/>
         <source>The velocity channel becomes an acceleration channel. Differentiation amplifies high-frequency noise; add a low-pass filter before this step if needed.</source>
         <translation>速度通道将变为加速度通道。微分会放大高频噪声，如有需要请在此步骤前加低通滤波。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="363"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="462"/>
         <source>The displacement channel becomes a velocity channel. Differentiation amplifies high-frequency noise; add a low-pass filter before this step if needed.</source>
         <translation>位移通道将变为速度通道。微分会放大高频噪声，如有需要请在此步骤前加低通滤波。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="371"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="470"/>
         <source>Resample…</source>
         <translation>重采样…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="381"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="480"/>
         <source>Edit…</source>
         <translation>编辑…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="382"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="481"/>
         <source>Remove</source>
         <translation>移除</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="383"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="482"/>
         <source>Up</source>
         <translation>上移</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="384"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="483"/>
         <source>Down</source>
         <translation>下移</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="393"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="492"/>
         <source>Load recipe…</source>
         <translation>载入配方…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="394"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="493"/>
         <source>Save recipe…</source>
         <translation>保存配方…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="404"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="506"/>
         <source>Run the processing to compare the original and processed waveform.</source>
         <translation>执行处理后即可比较原始与处理后波形。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="405"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="508"/>
+        <source>The processed waveform is shown here when it uses another quantity.</source>
+        <translation>处理后波形使用不同物理量时显示在此图。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="512"/>
         <source>Comparison</source>
         <translation>对比</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="411"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="427"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="519"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="539"/>
         <source>Spectrum</source>
         <translation>频谱</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="413"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="521"/>
         <source>FFT magnitude</source>
         <translation>FFT 模值</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="414"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="522"/>
         <source>One-sided amplitude</source>
         <translation>单边幅值谱</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="415"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="523"/>
         <source>Fourier amplitude (FAS)</source>
         <translation>Fourier 幅值谱（FAS）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="416"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="524"/>
         <source>Power spectral density (Welch)</source>
         <translation>功率谱密度（Welch）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="418"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="526"/>
         <source>Log frequency</source>
         <translation>对数频率</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="419"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="527"/>
         <source>Log value</source>
         <translation>对数值</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="425"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="533"/>
         <source>Run the processing to compare the spectra.</source>
         <translation>执行处理后即可比较频谱。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="435"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="535"/>
+        <source>The processed spectrum is shown here when its units differ.</source>
+        <translation>处理后频谱单位不同时显示在此图。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="547"/>
         <source>Diagnostics</source>
         <translation>诊断信息</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="440"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="552"/>
         <source>Summary</source>
         <translation>概要</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="447"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="559"/>
         <source>Save image…</source>
         <translation>保存图片…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="448"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="560"/>
         <source>Analyze processed…</source>
         <translation>分析处理结果…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="449"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="561"/>
         <source>Export processed…</source>
         <translation>导出处理结果…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="450"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="562"/>
         <source>Cancel calculation</source>
         <translation>取消计算</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="451"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="563"/>
         <source>Process</source>
         <translation>开始处理</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="453"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="565"/>
         <source>Close</source>
         <translation>关闭</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="509"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="693"/>
         <source>%1. %2</source>
         <translation>%1. %2</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="511"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="695"/>
         <source> (runs last)</source>
         <translation>（最后执行）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="525"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="709"/>
         <source>Crop %1 – %2 s</source>
         <translation>截取 %1 – %2 秒</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="527"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="711"/>
         <source>Crop samples %1 – %2</source>
         <translation>截取样本 %1 – %2</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="528"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="712"/>
         <source>Crop (no range)</source>
         <translation>截取（未指定范围）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="532"/>
-        <source>Detrend: constant</source>
-        <translation>去趋势：常数</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="532"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="715"/>
         <source>Detrend: linear</source>
         <translation>去趋势：线性</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="534"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="717"/>
         <source>%1, order %2, %3 – %4 Hz%5</source>
         <translation>%1，%2 阶，%3 – %4 Hz%5</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="538"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="721"/>
         <source>, zero phase</source>
         <translation>，零相位</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="540"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="723"/>
         <source>Integrate (trapezoid, initial %1)</source>
         <translation>积分（梯形，初值 %1）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="542"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="725"/>
         <source>Differentiate (central difference)</source>
         <translation>微分（中心差分）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="544"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="727"/>
         <source>Resample to %1 Hz (linear)</source>
         <translation>重采样到 %1 Hz（线性）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="609"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="792"/>
         <source>Load processing recipe</source>
         <translation>载入处理配方</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="610"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="793"/>
         <source>Processing recipe (*.json);;All files (*)</source>
         <translation>处理配方 (*.json);;所有文件 (*)</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="618"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="801"/>
         <source>Cannot load recipe</source>
         <translation>无法载入配方</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="624"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="807"/>
         <source>Loaded %1 step(s) from %2.</source>
         <translation>已从 %2 载入 %1 个步骤。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="630"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="813"/>
         <source>Save processing recipe</source>
         <translation>保存处理配方</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="632"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="815"/>
         <source>Processing recipe (*.json)</source>
         <translation>处理配方 (*.json)</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="638"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="821"/>
         <source>Replace recipe</source>
         <translation>替换配方</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="639"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="922"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="968"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="822"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1343"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1389"/>
         <source>%1 already exists. Replace it?</source>
         <translation>%1 已存在，是否替换？</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="652"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="835"/>
         <source>Cannot save recipe</source>
         <translation>无法保存配方</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="655"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="838"/>
         <source>Recipe saved to %1.</source>
         <translation>配方已保存到 %1。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="666"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="726"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="883"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1074"/>
         <source>Original</source>
         <translation>原始</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="679"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="729"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="886"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1081"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1101"/>
         <source>Processed</source>
         <translation>处理后</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="687"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="897"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="906"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="913"/>
         <source>Time (s)</source>
         <translation>时间 (s)</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="687"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="897"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="906"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="913"/>
         <source>Sample index</source>
         <translation>采样点序号</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="688"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="857"/>
         <source>%1 (%2)</source>
         <translation>%1 (%2)</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="732"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1048"/>
         <source>A spectrum needs a known sampling interval.</source>
         <translation>计算频谱需要已知采样间隔。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="740"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1093"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1104"/>
         <source>Frequency (Hz)</source>
         <translation>频率 (Hz)</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="754"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1122"/>
         <source>Channel: %1</source>
         <translation>通道：%1</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="755"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1123"/>
         <source>Samples: %1</source>
         <translation>采样点数：%1</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="756"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1124"/>
         <source>Sampling interval: %1 s</source>
         <translation>采样间隔：%1 s</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="757"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="761"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="767"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1125"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1129"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1135"/>
         <source>unknown</source>
         <translation>未知</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="760"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1128"/>
         <source>%1 s after the record origin</source>
         <translation>记录起点后 %1 s</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="762"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1130"/>
         <source>First sample: %1</source>
         <translation>首样本：%1</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="765"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1133"/>
         <source>Processed samples: %1</source>
         <translation>处理后采样点数：%1</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="766"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1134"/>
         <source>Processed interval: %1 s</source>
         <translation>处理后采样间隔：%1 s</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="768"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1136"/>
         <source>Processed quantity: %1 (%2)</source>
         <translation>处理后物理量：%1 (%2)</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="771"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1139"/>
         <source>Elapsed offset: %1 s</source>
         <translation>累计时间偏移：%1 s</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="773"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1141"/>
         <source>End time shift after resampling: %1 s</source>
         <translation>重采样后末端时间变化：%1 s</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="775"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1143"/>
         <source>Steps executed: %1</source>
         <translation>已执行步骤数：%1</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="777"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1145"/>
         <source>No processed result yet.</source>
         <translation>尚无处理结果。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="792"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1162"/>
         <source>Steps changed; run the processing again.</source>
         <translation>步骤已修改，请重新处理。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="815"/>
-        <source>Processing %1…</source>
-        <translation>正在处理 %1…</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="824"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1198"/>
         <source>Processing failed.</source>
         <translation>处理失败。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="825"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1199"/>
         <source>Processing failed</source>
         <translation>处理失败</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="834"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1209"/>
         <source>Processing did not produce a channel.</source>
         <translation>处理未生成通道。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="841"/>
-        <source>Processed %1 samples in %2 step(s).</source>
-        <translation>已处理 %1 个采样点，共 %2 个步骤。</translation>
-    </message>
-    <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="861"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="1015"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1438"/>
         <source>Cancelling the calculation before closing…</source>
         <translation>正在取消计算，随后关闭窗口…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="868"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="899"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1260"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1306"/>
         <source>Export processed channel</source>
         <translation>导出处理后的通道</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="875"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="90"/>
+        <source>By time (seconds)</source>
+        <translation>按时间（秒）</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="91"/>
+        <source>By sample index (1-based)</source>
+        <translation>按采样点序号（从 1 开始）</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="94"/>
+        <source>Start</source>
+        <translation>起点</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="95"/>
+        <source>End</source>
+        <translation>终点</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="110"/>
+        <source>Both ends are inclusive. A time range starts at the first sample and uses the channel sampling interval.</source>
+        <translation>两端均包含。时间范围从首个采样点起按通道采样间隔计算。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="120"/>
+        <source>Start (s)</source>
+        <translation>起点（秒）</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="120"/>
+        <source>First sample</source>
+        <translation>起始采样点</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="121"/>
+        <source>End (s)</source>
+        <translation>终点（秒）</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="121"/>
+        <source>Last sample</source>
+        <translation>结束采样点</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="136"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="140"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="146"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="155"/>
+        <source>Crop</source>
+        <translation>截取</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="136"/>
+        <source>Enter two numeric values.</source>
+        <translation>请输入两个数值。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="141"/>
+        <source>The end must not precede the start.</source>
+        <translation>终点不得早于起点。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="147"/>
+        <source>A start time cannot be negative.</source>
+        <translation>起始时间不能为负。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="156"/>
+        <source>Sample indices start at 1.</source>
+        <translation>采样点序号从 1 开始。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="204"/>
+        <source>Cutoff</source>
+        <translation>截止频率</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="209"/>
+        <source>Low</source>
+        <translation>下限</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="211"/>
+        <source>High</source>
+        <translation>上限</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="245"/>
+        <source>The band limits must be positive and the upper limit must be above the lower limit.</source>
+        <translation>频带上下限必须为正，且上限必须大于下限。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="253"/>
+        <source>The cutoff frequency must be positive.</source>
+        <translation>截止频率必须为正。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="359"/>
+        <source>Signal processing</source>
+        <translation>信号处理</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="714"/>
+        <source>Remove mean (constant detrend)</source>
+        <translation>去均值（零阶去趋势）</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="981"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1062"/>
+        <source>Computing the spectra…</source>
+        <translation>正在计算频谱…</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1019"/>
+        <source>The spectra could not be computed.</source>
+        <translation>无法计算频谱。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1028"/>
+        <source>Spectrum computation cancelled.</source>
+        <translation>频谱计算已取消。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1032"/>
+        <source>Spectra ready.</source>
+        <translation>频谱已就绪。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1055"/>
+        <source>Open this page to compute the original and processed spectra.</source>
+        <translation>打开本页后计算原始与处理后频谱。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1177"/>
+        <source>Select at least one channel to process.</source>
+        <translation>请至少选择一个要处理的通道。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1189"/>
+        <source>Processing %1 channel(s)…</source>
+        <translation>正在处理 %1 个通道…</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1219"/>
+        <source>Processed %1 channel(s); the viewed channel has %2 samples in %3 step(s).</source>
+        <translation>已处理 %1 个通道；当前查看通道有 %2 个采样点、%3 个步骤。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1224"/>
+        <source>Processed %1 channel(s); the viewed channel is not part of the result.</source>
+        <translation>已处理 %1 个通道；当前查看通道不在结果中。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1253"/>
+        <source>Cancelling the calculation…</source>
+        <translation>正在取消计算…</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1267"/>
         <source>%1 · %2</source>
         <translation>%1 · %2</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="881"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1273"/>
         <source>Format options…</source>
         <translation>格式选项…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="882"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1274"/>
         <source>Target format</source>
         <translation>目标格式</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="887"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1281"/>
+        <source>%1 — %2 samples, %3</source>
+        <translation>%1 — %2 个采样点，%3</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1290"/>
+        <source>Channels</source>
+        <translation>通道</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1294"/>
         <source>Browse…</source>
         <translation>浏览…</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="891"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1298"/>
         <source>Output file</source>
         <translation>输出文件</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="892"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1299"/>
         <source>Replace an existing output file</source>
         <translation>替换已存在的输出文件</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="921"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1327"/>
+        <source>Export processed channels</source>
+        <translation>导出处理后的通道</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1328"/>
+        <source>Select at least one channel to export.</source>
+        <translation>请至少选择一个要导出的通道。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1342"/>
         <source>Replace file</source>
         <translation>替换文件</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="931"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1352"/>
         <source>The processed channel was not written.</source>
         <translation>处理后的通道未写出。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="932"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1353"/>
         <source>Export failed</source>
         <translation>导出失败</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="932"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1353"/>
         <source>No output file was written.</source>
         <translation>未写出任何输出文件。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="935"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1356"/>
         <source>Wrote %1.</source>
         <translation>已写出 %1。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="937"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1358"/>
         <source>Exported with warnings</source>
         <translation>导出完成（有警告）</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="953"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1374"/>
         <source>Save plot</source>
         <translation>保存图形</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="954"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1375"/>
         <source>PNG image (*.png)</source>
         <translation>PNG 图像 (*.png)</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="963"/>
-        <location filename="../src/gui/processing_dialog.cpp" line="980"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1384"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1401"/>
         <source>Cannot save image</source>
         <translation>无法保存图片</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="963"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1384"/>
         <source>The image could not be encoded.</source>
         <translation>无法编码图像。</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="967"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1388"/>
         <source>Replace image</source>
         <translation>替换图像</translation>
     </message>
     <message>
-        <location filename="../src/gui/processing_dialog.cpp" line="983"/>
+        <location filename="../src/gui/processing_dialog.cpp" line="1404"/>
         <source>Image saved to %1.</source>
         <translation>图像已保存到 %1。</translation>
     </message>

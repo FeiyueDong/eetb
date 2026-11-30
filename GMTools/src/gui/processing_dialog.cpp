@@ -80,42 +80,85 @@ std::optional<double> parse_pair_number(const QString& text, bool& by_time) {
     return value;
 }
 
-// Crop input uses either 1-based sample numbers or elapsed seconds, e.g.
-// "1:1000" or "0.5:10.5".
+// The crop dialog exposes an explicit mode: a time range in seconds or a
+// 1-based inclusive sample range. The mode is never guessed from the text.
 bool edit_crop(QWidget* parent, CropOptions& options, bool allow_empty) {
     QDialog dialog(parent);
     dialog.setWindowTitle(ProcessingDialog::tr("Crop time history"));
     auto* layout = new QFormLayout(&dialog);
-    auto* range = new QLineEdit(&dialog);
-    range->setPlaceholderText(ProcessingDialog::tr("1:1000 (samples) or 0.5:10.5 (seconds)"));
-    layout->addRow(ProcessingDialog::tr("Keep"), range);
-    auto* hint = new QLabel(ProcessingDialog::tr("Ranges are inclusive. Seconds are measured from the first sample."), &dialog);
+    auto* mode = new QComboBox(&dialog);
+    mode->addItem(ProcessingDialog::tr("By time (seconds)"), 0);
+    mode->addItem(ProcessingDialog::tr("By sample index (1-based)"), 1);
+    auto* first = new QLineEdit(&dialog);
+    auto* last = new QLineEdit(&dialog);
+    auto* first_label = new QLabel(ProcessingDialog::tr("Start"), &dialog);
+    auto* last_label = new QLabel(ProcessingDialog::tr("End"), &dialog);
+    const bool time_mode = options.start_seconds.has_value();
+    mode->setCurrentIndex(time_mode ? 0 : 1);
+    if (time_mode) {
+        first->setText(QString::number(*options.start_seconds, 'g', 12));
+        last->setText(QString::number(*options.end_seconds, 'g', 12));
+    } else {
+        if (options.first_sample)
+            first->setText(QString::number(*options.first_sample));
+        if (options.last_sample)
+            last->setText(QString::number(*options.last_sample));
+    }
+    layout->addRow(ProcessingDialog::tr("Mode"), mode);
+    layout->addRow(first_label, first);
+    layout->addRow(last_label, last);
+    auto* hint = new QLabel(ProcessingDialog::tr("Both ends are inclusive. A time range starts at the first sample "
+                                                 "and uses the channel sampling interval."),
+                            &dialog);
     hint->setWordWrap(true);
     layout->addRow(hint);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     layout->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (allow_empty)
-        return dialog.exec() == QDialog::Accepted;
+    const auto update_labels = [mode, first, last, first_label, last_label](int index) {
+        first_label->setText(index == 0 ? ProcessingDialog::tr("Start (s)") : ProcessingDialog::tr("First sample"));
+        last_label->setText(index == 0 ? ProcessingDialog::tr("End (s)") : ProcessingDialog::tr("Last sample"));
+        first->setPlaceholderText(index == 0 ? QStringLiteral("0") : QStringLiteral("1"));
+        last->setPlaceholderText(index == 0 ? QStringLiteral("20") : QStringLiteral("2000"));
+    };
+    QObject::connect(mode, &QComboBox::currentIndexChanged, &dialog, update_labels);
+    update_labels(mode->currentIndex());
     if (dialog.exec() != QDialog::Accepted)
         return false;
-
-    const QStringList parts = range->text().split(QLatin1Char(':'));
-    if (parts.size() != 2)
+    if (allow_empty)
+        return true;
+    bool ok_first = false;
+    bool ok_last = false;
+    const double first_value = first->text().toDouble(&ok_first);
+    const double last_value = last->text().toDouble(&ok_last);
+    if (!ok_first || !ok_last || first->text().trimmed().isEmpty() || last->text().trimmed().isEmpty()) {
+        QMessageBox::warning(&dialog, ProcessingDialog::tr("Crop"), ProcessingDialog::tr("Enter two numeric values."));
         return false;
-    bool by_time = false;
-    const std::optional<double> first = parse_pair_number(parts[0], by_time);
-    const std::optional<double> last = parse_pair_number(parts[1], by_time);
-    if (!first || !last || !(*first > 0.0) || !(*last >= *first))
+    }
+    if (last_value < first_value) {
+        QMessageBox::warning(&dialog, ProcessingDialog::tr("Crop"),
+                             ProcessingDialog::tr("The end must not precede the start."));
         return false;
-    options = CropOptions{};
-    if (by_time) {
-        options.start_seconds = *first;
-        options.end_seconds = *last;
+    }
+    if (mode->currentData().toInt() == 0) {
+        if (first_value < 0.0) {
+            QMessageBox::warning(&dialog, ProcessingDialog::tr("Crop"),
+                                 ProcessingDialog::tr("A start time cannot be negative."));
+            return false;
+        }
+        options = CropOptions{};
+        options.start_seconds = first_value;
+        options.end_seconds = last_value;
     } else {
-        options.first_sample = static_cast<std::size_t>(*first);
-        options.last_sample = static_cast<std::size_t>(*last);
+        if (first_value < 1.0 || last_value < 1.0) {
+            QMessageBox::warning(&dialog, ProcessingDialog::tr("Crop"),
+                                 ProcessingDialog::tr("Sample indices start at 1."));
+            return false;
+        }
+        options = CropOptions{};
+        options.first_sample = static_cast<std::size_t>(std::llround(first_value));
+        options.last_sample = static_cast<std::size_t>(std::llround(last_value));
     }
     return true;
 }
@@ -138,22 +181,39 @@ bool edit_filter(QWidget* parent, ButterworthOptions& options) {
     auto* order = new QSpinBox(&dialog);
     order->setRange(1, 4);
     order->setValue(options.order);
+    auto* cutoff = new QDoubleSpinBox(&dialog);
+    cutoff->setRange(0.0, 1e9);
+    cutoff->setDecimals(4);
+    cutoff->setValue(options.cutoff_hz);
+    cutoff->setSuffix(QStringLiteral(" Hz"));
     auto* low = new QDoubleSpinBox(&dialog);
-    low->setRange(0.0, 1e6);
+    low->setRange(0.0, 1e9);
     low->setDecimals(4);
     low->setValue(options.low_hz);
     low->setSuffix(QStringLiteral(" Hz"));
     auto* high = new QDoubleSpinBox(&dialog);
-    high->setRange(0.0, 1e6);
+    high->setRange(0.0, 1e9);
     high->setDecimals(4);
     high->setValue(options.high_hz);
     high->setSuffix(QStringLiteral(" Hz"));
     auto* zero_phase = new QCheckBox(ProcessingDialog::tr("Zero phase (forward and backward pass)"), &dialog);
     zero_phase->setChecked(options.zero_phase);
+    auto* cutoff_row = new QWidget(&dialog);
+    auto* cutoff_layout = new QHBoxLayout(cutoff_row);
+    cutoff_layout->setContentsMargins(0, 0, 0, 0);
+    cutoff_layout->addWidget(new QLabel(ProcessingDialog::tr("Cutoff"), cutoff_row));
+    cutoff_layout->addWidget(cutoff);
+    auto* band_row = new QWidget(&dialog);
+    auto* band_layout = new QHBoxLayout(band_row);
+    band_layout->setContentsMargins(0, 0, 0, 0);
+    band_layout->addWidget(new QLabel(ProcessingDialog::tr("Low"), band_row));
+    band_layout->addWidget(low);
+    band_layout->addWidget(new QLabel(ProcessingDialog::tr("High"), band_row));
+    band_layout->addWidget(high);
     layout->addRow(ProcessingDialog::tr("Mode"), mode);
     layout->addRow(ProcessingDialog::tr("Order"), order);
-    layout->addRow(ProcessingDialog::tr("Low cutoff"), low);
-    layout->addRow(ProcessingDialog::tr("High cutoff"), high);
+    layout->addRow(cutoff_row);
+    layout->addRow(band_row);
     layout->addRow(zero_phase);
     auto* note = new QLabel(ProcessingDialog::tr("Cutoffs must stay below the Nyquist frequency. Order 2 is the "
                                                  "usual engineering default."),
@@ -164,13 +224,36 @@ bool edit_filter(QWidget* parent, ButterworthOptions& options) {
     layout->addRow(buttons);
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    const auto update_rows = [mode, cutoff_row, band_row](int index) {
+        const FilterMode kind = static_cast<FilterMode>(mode->itemData(index).toInt());
+        const bool band = kind == FilterMode::BandPass || kind == FilterMode::BandStop;
+        cutoff_row->setVisible(!band);
+        band_row->setVisible(band);
+    };
+    QObject::connect(mode, &QComboBox::currentIndexChanged, &dialog, update_rows);
+    update_rows(mode->currentIndex());
     if (dialog.exec() != QDialog::Accepted)
         return false;
     options.mode = static_cast<FilterMode>(mode->currentData().toInt());
     options.order = order->value();
-    options.low_hz = low->value();
-    options.high_hz = high->value();
     options.zero_phase = zero_phase->isChecked();
+    if (options.mode == FilterMode::BandPass || options.mode == FilterMode::BandStop) {
+        options.low_hz = low->value();
+        options.high_hz = high->value();
+        if (!(options.low_hz > 0.0) || !(options.high_hz > options.low_hz)) {
+            QMessageBox::warning(&dialog, ProcessingDialog::tr("Butterworth filter"),
+                                 ProcessingDialog::tr("The band limits must be positive and the upper limit must be "
+                                                      "above the lower limit."));
+            return false;
+        }
+    } else {
+        options.cutoff_hz = cutoff->value();
+        if (!(options.cutoff_hz > 0.0)) {
+            QMessageBox::warning(&dialog, ProcessingDialog::tr("Butterworth filter"),
+                                 ProcessingDialog::tr("The cutoff frequency must be positive."));
+            return false;
+        }
+    }
     return true;
 }
 
@@ -273,7 +356,7 @@ void ProcessingDialog::build_layout() {
     root->setSpacing(10);
 
     auto* header = new QHBoxLayout();
-    auto* heading = new QLabel(tr("Process one channel"), this);
+    auto* heading = new QLabel(tr("Signal processing"), this);
     QFont heading_font = heading->font();
     heading_font.setPointSizeF(heading_font.pointSizeF() + 3.0);
     heading_font.setBold(true);
@@ -285,6 +368,21 @@ void ProcessingDialog::build_layout() {
     channel_box_->setMinimumWidth(280);
     header->addWidget(channel_box_);
     root->addLayout(header);
+
+    auto* selection_row = new QHBoxLayout();
+    selection_row->addWidget(new QLabel(tr("Channels to process"), this));
+    selection_ = new QListWidget(this);
+    selection_->setSelectionMode(QAbstractItemView::NoSelection);
+    selection_->setMaximumHeight(104);
+    selection_row->addWidget(selection_, 1);
+    auto* selection_buttons = new QVBoxLayout();
+    auto* all_channels = new QPushButton(tr("All"), this);
+    auto* no_channels = new QPushButton(tr("None"), this);
+    selection_buttons->addWidget(all_channels);
+    selection_buttons->addWidget(no_channels);
+    selection_buttons->addStretch(1);
+    selection_row->addLayout(selection_buttons);
+    root->addLayout(selection_row);
 
     auto* file_line = new QLabel(tr("Source file: %1").arg(QString::fromStdString(path_to_utf8(source_))), this);
     file_line->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -321,7 +419,8 @@ void ProcessingDialog::build_layout() {
         invalidate_result();
     });
     add_action(tr("Remove mean"), [this] {
-        operations_.push_back(RemoveMeanOptions{});
+        // Mean removal is the zero-order detrend; there is no separate step.
+        operations_.push_back(DetrendOptions{0});
         refresh_step_list();
         invalidate_result();
     });
@@ -400,11 +499,20 @@ void ProcessingDialog::build_layout() {
 
     auto* right = new QVBoxLayout();
     tabs_ = new QTabWidget(this);
-    time_plot_ = new AnalysisPlot(tabs_);
+    auto* comparison_page = new QWidget(tabs_);
+    auto* comparison_layout = new QVBoxLayout(comparison_page);
+    comparison_layout->setContentsMargins(0, 0, 0, 0);
+    time_plot_ = new AnalysisPlot(comparison_page);
     time_plot_->set_empty_text(tr("Run the processing to compare the original and processed waveform."));
-    tabs_->addTab(time_plot_, tr("Comparison"));
+    time_plot_second_ = new AnalysisPlot(comparison_page);
+    time_plot_second_->set_empty_text(tr("The processed waveform is shown here when it uses another quantity."));
+    time_plot_second_->hide();
+    comparison_layout->addWidget(time_plot_, 1);
+    comparison_layout->addWidget(time_plot_second_, 1);
+    tabs_->addTab(comparison_page, tr("Comparison"));
 
-    auto* spectrum_page = new QWidget(tabs_);
+    spectrum_page_ = new QWidget(tabs_);
+    QWidget* spectrum_page = spectrum_page_;
     auto* spectrum_layout = new QVBoxLayout(spectrum_page);
     spectrum_layout->setContentsMargins(8, 8, 8, 8);
     auto* spectrum_controls = new QHBoxLayout();
@@ -423,7 +531,11 @@ void ProcessingDialog::build_layout() {
     spectrum_layout->addLayout(spectrum_controls);
     spectrum_plot_ = new AnalysisPlot(spectrum_page);
     spectrum_plot_->set_empty_text(tr("Run the processing to compare the spectra."));
+    spectrum_plot_second_ = new AnalysisPlot(spectrum_page);
+    spectrum_plot_second_->set_empty_text(tr("The processed spectrum is shown here when its units differ."));
+    spectrum_plot_second_->hide();
     spectrum_layout->addWidget(spectrum_plot_, 1);
+    spectrum_layout->addWidget(spectrum_plot_second_, 1);
     tabs_->addTab(spectrum_page, tr("Spectrum"));
 
     auto* summary_page = new QWidget(tabs_);
@@ -463,11 +575,37 @@ void ProcessingDialog::build_layout() {
         if (index < 0)
             return;
         channel_ = static_cast<std::size_t>(index) + 1;
-        if (result_)
-            invalidate_result();
+        // The result belongs to the selected processing channels, not to the
+        // viewed one, so switching the view never discards it.
+        refresh_processed_view();
+        reset_spectrum_cache();
         refresh_time_plot();
         refresh_summary();
         update_actions();
+    });
+    const auto reload_selection = [this]() {
+        selected_channels_.clear();
+        for (int row = 0; row < selection_->count(); ++row)
+            if (selection_->item(row)->checkState() == Qt::Checked)
+                selected_channels_.push_back(static_cast<std::size_t>(row) + 1);
+        invalidate_result();
+        refresh_selection_list();
+        update_actions();
+    };
+    connect(selection_, &QListWidget::itemChanged, this, [this, reload_selection](QListWidgetItem*) {
+        reload_selection();
+    });
+    connect(all_channels, &QPushButton::clicked, this, [this]() {
+        selected_channels_.clear();
+        for (std::size_t index = 1; index <= data_->traces.size(); ++index)
+            selected_channels_.push_back(index);
+        refresh_selection_list();
+        invalidate_result();
+    });
+    connect(no_channels, &QPushButton::clicked, this, [this]() {
+        selected_channels_.clear();
+        refresh_selection_list();
+        invalidate_result();
     });
     connect(steps_, &QListWidget::itemSelectionChanged, this, [this]() { update_actions(); });
     connect(steps_, &QListWidget::itemDoubleClicked, this, [this]() { edit_selected(); });
@@ -483,13 +621,28 @@ void ProcessingDialog::build_layout() {
     connect(analyze_button_, &QPushButton::clicked, this, [this]() { analyze_processed(); });
     connect(image_button_, &QPushButton::clicked, this, [this]() { save_image(); });
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
-    connect(spectrum_kind_, &QComboBox::currentIndexChanged, this, [this]() { refresh_spectrum(); });
+    connect(spectrum_kind_, &QComboBox::currentIndexChanged, this, [this]() {
+        reset_spectrum_cache();
+        if (tabs_->currentWidget() == spectrum_page_)
+            ensure_spectra();
+        refresh_spectrum_plots();
+    });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+        if (tabs_->currentWidget() == spectrum_page_)
+            ensure_spectra();
+    });
     connect(log_frequency, &QCheckBox::toggled, this, [this, log_frequency](bool checked) {
-        if (!spectrum_plot_->set_log_x(checked))
+        bool applied = spectrum_plot_->set_log_x(checked);
+        if (spectrum_plot_second_->isVisible())
+            applied = spectrum_plot_second_->set_log_x(checked) && applied;
+        if (!applied)
             log_frequency->setChecked(false);
     });
     connect(log_value, &QCheckBox::toggled, this, [this, log_value](bool checked) {
-        if (!spectrum_plot_->set_log_y(checked))
+        bool applied = spectrum_plot_->set_log_y(checked);
+        if (spectrum_plot_second_->isVisible())
+            applied = spectrum_plot_second_->set_log_y(checked) && applied;
+        if (!applied)
             log_value->setChecked(false);
     });
 }
@@ -500,6 +653,37 @@ void ProcessingDialog::reload_channels() {
     for (std::size_t index = 1; index <= data_->traces.size(); ++index)
         channel_box_->addItem(channel_text(*data_, index));
     channel_box_->setCurrentIndex(static_cast<int>(channel_ - 1));
+    if (selected_channels_.empty())
+        selected_channels_ = {channel_};
+    refresh_selection_list();
+}
+
+void ProcessingDialog::refresh_selection_list() {
+    if (selection_ == nullptr)
+        return;
+    const QSignalBlocker blocker(selection_);
+    selection_->clear();
+    for (std::size_t index = 1; index <= data_->traces.size(); ++index) {
+        auto* item = new QListWidgetItem(channel_text(*data_, index), selection_);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        const bool checked = std::find(selected_channels_.begin(), selected_channels_.end(), index) !=
+                             selected_channels_.end();
+        item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+    }
+}
+
+void ProcessingDialog::refresh_processed_view() {
+    result_.reset();
+    if (batch_result_ && batch_result_->state == ProcessingState::Succeeded) {
+        for (const ProcessingTrace& trace : batch_result_->traces) {
+            if (trace.source_channel != channel_)
+                continue;
+            result_ = ProcessingResult{batch_result_->state, trace, batch_result_->diagnostics};
+            break;
+        }
+    } else if (batch_result_) {
+        result_ = ProcessingResult{batch_result_->state, std::nullopt, batch_result_->diagnostics};
+    }
 }
 
 void ProcessingDialog::refresh_step_list() {
@@ -526,10 +710,9 @@ QString ProcessingDialog::describe_operation(const ProcessingOperation& operatio
                 if (value.first_sample)
                     return ProcessingDialog::tr("Crop samples %1 – %2").arg(*value.first_sample).arg(*value.last_sample);
                 return ProcessingDialog::tr("Crop (no range)");
-            } else if constexpr (std::is_same_v<T, RemoveMeanOptions>) {
-                return ProcessingDialog::tr("Remove mean");
             } else if constexpr (std::is_same_v<T, DetrendOptions>) {
-                return value.order == 0 ? ProcessingDialog::tr("Detrend: constant") : ProcessingDialog::tr("Detrend: linear");
+                return value.order == 0 ? ProcessingDialog::tr("Remove mean (constant detrend)")
+                                        : ProcessingDialog::tr("Detrend: linear");
             } else if constexpr (std::is_same_v<T, ButterworthOptions>) {
                 return ProcessingDialog::tr("%1, order %2, %3 – %4 Hz%5")
                     .arg(QString::fromUtf8(name(value.mode).data()))
@@ -655,92 +838,277 @@ void ProcessingDialog::save_recipe() {
     status_->setText(tr("Recipe saved to %1.").arg(QFileInfo(file).fileName()));
 }
 
+namespace {
+
+CurveSeries make_curve(const Trace& trace, const QString& label, std::optional<double> offset) {
+    CurveSeries curve;
+    curve.label = label;
+    const bool timed = trace.dt_seconds && *trace.dt_seconds > 0.0;
+    const double dt = timed ? *trace.dt_seconds : 1.0;
+    const double base = offset.value_or(0.0);
+    curve.x.resize(trace.samples.size());
+    for (std::size_t index = 0; index < trace.samples.size(); ++index)
+        curve.x[index] = timed ? base + static_cast<double>(index) * dt : static_cast<double>(index + 1);
+    curve.y = trace.samples;
+    return curve;
+}
+
+QString trace_unit_label(const Trace& trace) {
+    return ProcessingDialog::tr("%1 (%2)")
+        .arg(QString::fromUtf8(name(trace.quantity).data()), QString::fromUtf8(name(trace.unit).data()));
+}
+
+bool same_dimension(const Trace& first, const Trace& second) {
+    if (first.quantity != second.quantity || first.unit != second.unit)
+        return false;
+    const bool first_timed = first.dt_seconds && *first.dt_seconds > 0.0;
+    const bool second_timed = second.dt_seconds && *second.dt_seconds > 0.0;
+    if (first_timed != second_timed)
+        return false;
+    return !first_timed || std::abs(*first.dt_seconds - *second.dt_seconds) <=
+                               1e-9 * std::max(std::abs(*first.dt_seconds), std::abs(*second.dt_seconds));
+}
+
+}  // namespace
+
 void ProcessingDialog::refresh_time_plot() {
     const Trace* trace = current_trace();
     if (trace == nullptr)
         return;
-    std::vector<CurveSeries> series;
     const bool timed = trace->dt_seconds && *trace->dt_seconds > 0.0;
     const double dt = timed ? *trace->dt_seconds : 1.0;
-    CurveSeries original;
-    original.label = tr("Original");
-    original.x.resize(trace->samples.size());
-    for (std::size_t index = 0; index < trace->samples.size(); ++index)
-        original.x[index] = timed ? static_cast<double>(index) * dt : static_cast<double>(index + 1);
-    original.y = trace->samples;
-    series.push_back(std::move(original));
+    const bool processed_ready =
+        result_ && result_->state == ProcessingState::Succeeded && result_->trace.has_value();
 
-    if (result_ && result_->state == ProcessingState::Succeeded && result_->trace) {
-        const Trace& processed = result_->trace->trace;
-        const bool processed_timed = processed.dt_seconds && *processed.dt_seconds > 0.0;
-        const double processed_dt = processed_timed ? *processed.dt_seconds : 1.0;
-        const double offset = result_->trace->elapsed_offset_seconds.value_or(0.0);
-        CurveSeries curve;
-        curve.label = tr("Processed");
-        curve.x.resize(processed.samples.size());
-        for (std::size_t index = 0; index < processed.samples.size(); ++index)
-            curve.x[index] = processed_timed ? offset + static_cast<double>(index) * processed_dt
-                                             : static_cast<double>(index + 1);
-        curve.y = processed.samples;
-        series.push_back(std::move(curve));
+    CurveSeries original = make_curve(*trace, tr("Original"), std::nullopt);
+    std::optional<CurveSeries> processed;
+    if (processed_ready)
+        processed = make_curve(result_->trace->trace, tr("Processed"),
+                               result_->trace->elapsed_offset_seconds);
+
+    // A processed channel with another quantity (for example an integrated
+    // velocity) is not comparable on one ordinate, so each curve gets its own
+    // plot with its own axis and unit instead of a shared but misleading scale.
+    const bool shared = processed_ready && same_dimension(*trace, result_->trace->trace);
+    if (shared) {
+        std::vector<CurveSeries> series;
+        series.push_back(std::move(original));
+        series.push_back(std::move(*processed));
+        time_plot_->set_axis_titles(timed ? tr("Time (s)") : tr("Sample index"), trace_unit_label(*trace));
+        time_plot_->set_minimum_spans(timed ? 5.0 * dt : 5.0, 0.0);
+        time_plot_->set_series(std::move(series));
+        time_plot_->reset_view();
+        time_plot_->show();
+        time_plot_second_->hide();
+        return;
     }
-    time_plot_->set_axis_titles(timed ? tr("Time (s)") : tr("Sample index"),
-                                tr("%1 (%2)")
-                                    .arg(QString::fromUtf8(name(trace->quantity).data()),
-                                         QString::fromUtf8(name(trace->unit).data())));
+
+    time_plot_->set_axis_titles(timed ? tr("Time (s)") : tr("Sample index"), trace_unit_label(*trace));
     time_plot_->set_minimum_spans(timed ? 5.0 * dt : 5.0, 0.0);
-    time_plot_->set_series(std::move(series));
+    time_plot_->set_series({std::move(original)});
     time_plot_->reset_view();
+    if (processed_ready) {
+        const Trace& processed_trace = result_->trace->trace;
+        const bool processed_timed = processed_trace.dt_seconds && *processed_trace.dt_seconds > 0.0;
+        time_plot_second_->set_axis_titles(processed_timed ? tr("Time (s)") : tr("Sample index"),
+                                           trace_unit_label(processed_trace));
+        time_plot_second_->set_minimum_spans(
+            processed_timed ? 5.0 * *processed_trace.dt_seconds : 5.0, 0.0);
+        time_plot_second_->set_series({std::move(*processed)});
+        time_plot_second_->reset_view();
+        time_plot_second_->show();
+    } else {
+        time_plot_second_->hide();
+    }
 }
 
-void ProcessingDialog::refresh_spectrum() {
+QString ProcessingDialog::spectrum_signature() const {
+    const auto kind = static_cast<SpectrumKind>(spectrum_kind_->currentData().toInt());
+    return QStringLiteral("%1|%2|%3").arg(static_cast<int>(kind)).arg(channel_).arg(processed_revision_);
+}
+
+void ProcessingDialog::reset_spectrum_cache() {
+    if (spectrum_stop_)
+        spectrum_stop_->store(true);
+    spectrum_original_.reset();
+    spectrum_processed_.reset();
+    spectrum_key_.clear();
+    spectrum_busy_ = false;
+}
+
+void ProcessingDialog::ensure_spectra() {
+    if (busy_ || closing_ || spectrum_busy_)
+        return;
     const Trace* trace = current_trace();
     if (trace == nullptr)
         return;
-    const auto kind = static_cast<SpectrumKind>(spectrum_kind_->currentData().toInt());
-    const bool welch = kind == SpectrumKind::Psd;
-    const auto spectrum_of = [&](const Trace& source) -> std::optional<Spectrum> {
-        if (!source.dt_seconds || !(*source.dt_seconds > 0.0))
-            return std::nullopt;
-        SpectrumOptions options;
-        options.kind = kind;
-        options.welch = welch;
-        options.window = welch ? WindowType::Hann : WindowType::Rectangular;
-        options.remove_mean = welch;
-        Diagnostics diagnostics;
-        Spectrum spectrum = calculate_spectrum(source, options, diagnostics);
-        if (!spectrum.available)
-            return std::nullopt;
-        return spectrum;
-    };
-
-    std::vector<CurveSeries> series;
-    const auto append = [&](const Spectrum& spectrum, const QString& label) {
-        CurveSeries curve;
-        curve.label = label;
-        curve.x = spectrum.frequency_hz;
-        curve.y = spectrum.value;
-        series.push_back(std::move(curve));
-    };
-    if (const std::optional<Spectrum> original = spectrum_of(*trace))
-        append(*original, tr("Original"));
-    if (result_ && result_->state == ProcessingState::Succeeded && result_->trace) {
-        if (const std::optional<Spectrum> processed = spectrum_of(result_->trace->trace))
-            append(*processed, tr("Processed"));
-    }
-    if (series.empty()) {
-        spectrum_plot_->set_empty_text(tr("A spectrum needs a known sampling interval."));
-        spectrum_plot_->set_series({});
+    if (!trace->dt_seconds || !(*trace->dt_seconds > 0.0)) {
+        refresh_spectrum_plots();
         return;
     }
-    const Spectrum* first = nullptr;
-    if (const std::optional<Spectrum> original = spectrum_of(*trace))
-        first = &*original;
-    const QString value_unit = first ? QString::fromStdString(first->unit_text) : QString();
-    spectrum_plot_->set_axis_titles(tr("Frequency (Hz)"), value_unit);
-    spectrum_plot_->set_minimum_spans(first && first->frequency_resolution_hz ? 5.0 * *first->frequency_resolution_hz : 0.0, 0.0);
-    spectrum_plot_->set_series(std::move(series));
+    const QString key = spectrum_signature();
+    const bool processed_ready =
+        result_ && result_->state == ProcessingState::Succeeded && result_->trace.has_value();
+    const bool need_original = !spectrum_original_.has_value();
+    const bool need_processed = processed_ready && !spectrum_processed_.has_value();
+    if (key == spectrum_key_ && !need_original && !need_processed) {
+        refresh_spectrum_plots();
+        return;
+    }
+    spectrum_key_ = key;
+    start_spectrum_computation();
+}
+
+void ProcessingDialog::start_spectrum_computation() {
+    const Trace* trace = current_trace();
+    if (trace == nullptr)
+        return;
+    SpectrumOptions options;
+    options.kind = static_cast<SpectrumKind>(spectrum_kind_->currentData().toInt());
+    options.welch = options.kind == SpectrumKind::Psd;
+    options.window = options.welch ? WindowType::Hann : WindowType::Rectangular;
+    options.remove_mean = options.welch;
+
+    const Trace original = *trace;
+    std::optional<Trace> processed;
+    if (result_ && result_->state == ProcessingState::Succeeded && result_->trace)
+        processed = result_->trace->trace;
+
+    auto stop = std::make_shared<std::atomic<bool>>(false);
+    spectrum_stop_ = stop;
+    spectrum_busy_ = true;
+    const QString key = spectrum_signature();
+    status_->setText(tr("Computing the spectra…"));
+    cancel_button_->setEnabled(true);
+    update_actions();
+
+    struct Pair {
+        std::optional<Spectrum> original;
+        std::optional<Spectrum> processed;
+        bool cancelled{};
+    };
+    run_background(
+        this,
+        [original, processed, options, stop, key]() {
+            Pair pair;
+            const auto compute = [&](const Trace& trace) -> std::optional<Spectrum> {
+                if (!trace.dt_seconds || !(*trace.dt_seconds > 0.0))
+                    return std::nullopt;
+                SpectrumOptions side = options;
+                side.stop = [flag = stop]() { return flag->load(); };
+                Diagnostics diagnostics;
+                Spectrum spectrum = calculate_spectrum(trace, side, diagnostics);
+                if (!spectrum.available)
+                    return std::nullopt;
+                return spectrum;
+            };
+            pair.original = compute(original);
+            if (processed && !stop->load())
+                pair.processed = compute(*processed);
+            pair.cancelled = stop->load();
+            (void)key;
+            return pair;
+        },
+        [this, key](const TaskResult<Pair>& task) {
+            if (key != spectrum_key_)
+                return;
+            spectrum_busy_ = false;
+            if (!task.error.isEmpty()) {
+                spectrum_original_.reset();
+                spectrum_processed_.reset();
+                status_->setText(tr("The spectra could not be computed."));
+                refresh_spectrum_plots();
+                update_actions();
+                return;
+            }
+            const Pair& pair = *task.value;
+            if (pair.cancelled) {
+                spectrum_original_.reset();
+                spectrum_processed_.reset();
+                status_->setText(tr("Spectrum computation cancelled."));
+            } else {
+                spectrum_original_ = pair.original;
+                spectrum_processed_ = pair.processed;
+                status_->setText(tr("Spectra ready."));
+            }
+            refresh_spectrum_plots();
+            update_actions();
+            if (closing_ && !busy_) {
+                closing_ = false;
+                QDialog::reject();
+            }
+        });
+}
+
+void ProcessingDialog::refresh_spectrum_plots() {
+    const Trace* trace = current_trace();
+    if (trace == nullptr)
+        return;
+    if (!trace->dt_seconds || !(*trace->dt_seconds > 0.0)) {
+        spectrum_plot_->set_empty_text(tr("A spectrum needs a known sampling interval."));
+        spectrum_plot_->set_series({});
+        spectrum_plot_->show();
+        spectrum_plot_second_->hide();
+        return;
+    }
+    if (!spectrum_original_ && !spectrum_busy_) {
+        spectrum_plot_->set_empty_text(tr("Open this page to compute the original and processed spectra."));
+        spectrum_plot_->set_series({});
+        spectrum_plot_->show();
+        spectrum_plot_second_->hide();
+        return;
+    }
+    if (!spectrum_original_ && spectrum_busy_) {
+        spectrum_plot_->set_empty_text(tr("Computing the spectra…"));
+        spectrum_plot_->set_series({});
+        spectrum_plot_->show();
+        spectrum_plot_second_->hide();
+        return;
+    }
+
+    const bool comparable = spectrum_original_ && spectrum_processed_ &&
+                            spectrum_original_->unit_text == spectrum_processed_->unit_text;
+    std::vector<CurveSeries> merged;
+    if (spectrum_original_) {
+        CurveSeries curve;
+        curve.label = tr("Original");
+        curve.x = spectrum_original_->frequency_hz;
+        curve.y = spectrum_original_->value;
+        merged.push_back(std::move(curve));
+    }
+    if (comparable) {
+        CurveSeries curve;
+        curve.label = tr("Processed");
+        curve.x = spectrum_processed_->frequency_hz;
+        curve.y = spectrum_processed_->value;
+        merged.push_back(std::move(curve));
+    }
+
+    const auto title = [](const Spectrum& spectrum) {
+        return QString::fromStdString(spectrum.unit_text);
+    };
+    const auto minimum = [](const Spectrum& spectrum) {
+        return spectrum.frequency_resolution_hz ? 5.0 * *spectrum.frequency_resolution_hz : 0.0;
+    };
+    spectrum_plot_->set_axis_titles(tr("Frequency (Hz)"), title(*spectrum_original_));
+    spectrum_plot_->set_minimum_spans(minimum(*spectrum_original_), 0.0);
+    spectrum_plot_->set_series(std::move(merged));
     spectrum_plot_->reset_view();
+    spectrum_plot_->show();
+
+    if (spectrum_processed_ && !comparable) {
+        CurveSeries curve;
+        curve.label = tr("Processed");
+        curve.x = spectrum_processed_->frequency_hz;
+        curve.y = spectrum_processed_->value;
+        spectrum_plot_second_->set_axis_titles(tr("Frequency (Hz)"), title(*spectrum_processed_));
+        spectrum_plot_second_->set_minimum_spans(minimum(*spectrum_processed_), 0.0);
+        spectrum_plot_second_->set_series({std::move(curve)});
+        spectrum_plot_second_->reset_view();
+        spectrum_plot_second_->show();
+    } else {
+        spectrum_plot_second_->hide();
+    }
 }
 
 void ProcessingDialog::refresh_summary() {
@@ -789,10 +1157,12 @@ void ProcessingDialog::invalidate_result() {
         return;
     if (result_) {
         result_.reset();
+        ++processed_revision_;
+        reset_spectrum_cache();
         status_->setText(tr("Steps changed; run the processing again."));
     }
     refresh_time_plot();
-    refresh_spectrum();
+    refresh_spectrum_plots();
     refresh_summary();
     update_actions();
 }
@@ -803,16 +1173,20 @@ void ProcessingDialog::start_processing() {
     const Trace* trace = current_trace();
     if (trace == nullptr)
         return;
+    if (selected_channels_.empty()) {
+        status_->setText(tr("Select at least one channel to process."));
+        return;
+    }
     ProcessingRequest request;
     request.recipe.name = "custom";
     request.recipe.operations = operations_;
-    request.channels = {channel_};
+    request.channels = selected_channels_;
     stop_ = std::make_shared<std::atomic<bool>>(false);
     request.stop = [flag = stop_]() { return flag->load(); };
     const unsigned generation = ++generation_;
     const std::shared_ptr<const FileData> data = data_;
     set_busy(true);
-    status_->setText(tr("Processing %1…").arg(channel_text(*data_, channel_)));
+    status_->setText(tr("Processing %1 channel(s)…").arg(selected_channels_.size()));
     run_background(
         this,
         [data, request]() { return process_file(*data, request); },
@@ -826,7 +1200,8 @@ void ProcessingDialog::start_processing() {
                 return;
             }
             const FileProcessingResult& result = *task.value;
-            if (result.state != ProcessingState::Succeeded || result.traces.size() != 1) {
+            batch_result_ = result;
+            if (result.state != ProcessingState::Succeeded || result.traces.empty()) {
                 result_ = ProcessingResult{result.state, std::nullopt, result.diagnostics};
                 QStringList lines;
                 for (const Diagnostic& diagnostic : result.diagnostics)
@@ -837,28 +1212,45 @@ void ProcessingDialog::start_processing() {
                 update_actions();
                 return;
             }
-            result_ = ProcessingResult{result.state, result.traces.front(), result.diagnostics};
-            status_->setText(tr("Processed %1 samples in %2 step(s).")
-                                 .arg(result_->trace->trace.samples.size())
-                                 .arg(result_->trace->steps.size()));
+            refresh_processed_view();
+            ++processed_revision_;
+            reset_spectrum_cache();
+            if (result_->trace) {
+                status_->setText(tr("Processed %1 channel(s); the viewed channel has %2 samples in %3 step(s).")
+                                     .arg(result.traces.size())
+                                     .arg(result_->trace->trace.samples.size())
+                                     .arg(result_->trace->steps.size()));
+            } else {
+                status_->setText(tr("Processed %1 channel(s); the viewed channel is not part of the result.")
+                                     .arg(result.traces.size()));
+            }
             if (closing_) {
                 closing_ = false;
                 QDialog::reject();
                 return;
             }
             refresh_time_plot();
-            refresh_spectrum();
+            reset_spectrum_cache();
+            refresh_spectrum_plots();
             refresh_summary();
             update_actions();
         });
 }
 
 void ProcessingDialog::cancel_processing() {
-    if (!busy_ || !stop_)
+    bool requested = false;
+    if (spectrum_busy_ && spectrum_stop_) {
+        spectrum_stop_->store(true);
+        requested = true;
+    }
+    if (busy_ && stop_) {
+        stop_->store(true);
+        requested = true;
+    }
+    if (!requested)
         return;
-    stop_->store(true);
     cancel_button_->setEnabled(false);
-    status_->setText(tr("Cancelling the calculation before closing…"));
+    status_->setText(tr("Cancelling the calculation…"));
 }
 
 void ProcessingDialog::export_processed() {
@@ -881,6 +1273,21 @@ void ProcessingDialog::export_processed() {
     auto* choose = new QPushButton(tr("Format options…"), &dialog);
     layout->addRow(tr("Target format"), format);
     layout->addRow(QString(), choose);
+    auto* channels = new QListWidget(&dialog);
+    channels->setMaximumHeight(120);
+    if (batch_result_) {
+        for (const ProcessingTrace& trace : batch_result_->traces) {
+            auto* item = new QListWidgetItem(
+                tr("%1 — %2 samples, %3")
+                    .arg(channel_text(*data_, trace.source_channel))
+                    .arg(trace.trace.samples.size())
+                    .arg(QString::fromUtf8(name(trace.trace.quantity).data())),
+                channels);
+            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+            item->setCheckState(Qt::Checked);
+        }
+    }
+    layout->addRow(tr("Channels"), channels);
     auto* path = new QLineEdit(&dialog);
     path->setText(QString::fromStdString(path_to_utf8(
         source_.parent_path() / (source_.stem().string() + "_processed.csv"))));
@@ -909,11 +1316,25 @@ void ProcessingDialog::export_processed() {
         return;
     if (path->text().isEmpty())
         return;
+    std::vector<std::size_t> channels_to_write;
+    for (int row = 0; row < channels->count(); ++row) {
+        if (channels->item(row)->checkState() != Qt::Checked)
+            continue;
+        const std::size_t source_channel = batch_result_->traces[static_cast<std::size_t>(row)].source_channel;
+        channels_to_write.push_back(source_channel);
+    }
+    if (channels_to_write.empty()) {
+        QMessageBox::information(this, tr("Export processed channels"),
+                                 tr("Select at least one channel to export."));
+        return;
+    }
 
     FileData output;
     output.source_format = data_->source_format;
-    output.traces = {result_->trace->trace};
+    for (const ProcessingTrace& trace : batch_result_->traces)
+        output.traces.push_back(trace.trace);
     ExportOptions options;
+    options.channels = channels_to_write;
     options.writer = writer;
     options.output = path_from_utf8(path->text().toUtf8());
     options.overwrite = overwrite->isChecked();
@@ -1002,13 +1423,15 @@ void ProcessingDialog::update_actions() {
     process_button_->setEnabled(!busy_ && !operations_.empty());
     cancel_button_->setEnabled(busy_);
     const bool ready = !busy_ && result_ && result_->state == ProcessingState::Succeeded && result_->trace;
-    export_button_->setEnabled(ready);
+    const bool have_result =
+        !busy_ && batch_result_ && batch_result_->state == ProcessingState::Succeeded && !batch_result_->traces.empty();
+    export_button_->setEnabled(have_result);
     analyze_button_->setEnabled(ready);
     image_button_->setEnabled(!busy_);
 }
 
 void ProcessingDialog::closeEvent(QCloseEvent* event) {
-    if (busy_) {
+    if (busy_ || spectrum_busy_) {
         event->ignore();
         closing_ = true;
         cancel_processing();
@@ -1019,7 +1442,7 @@ void ProcessingDialog::closeEvent(QCloseEvent* event) {
 }
 
 void ProcessingDialog::reject() {
-    if (busy_) {
+    if (busy_ || spectrum_busy_) {
         closing_ = true;
         cancel_processing();
         return;

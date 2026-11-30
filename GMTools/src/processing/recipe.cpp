@@ -160,9 +160,11 @@ bool decode_operation(const json& item, ProcessingOperation& operation, Diagnost
         return true;
     }
     if (type == "remove_mean") {
+        // Legacy alias from the unpublished P7 draft: a mean removal is the
+        // zero-order detrend and is normalised to that single operation.
         if (!has_only(item, {"type"}, message, prefix + "."))
             return fail(message);
-        operation = RemoveMeanOptions{};
+        operation = DetrendOptions{0};
         return true;
     }
     if (type == "detrend") {
@@ -179,7 +181,8 @@ bool decode_operation(const json& item, ProcessingOperation& operation, Diagnost
         return true;
     }
     if (type == "filter") {
-        if (!has_only(item, {"type", "mode", "order", "low_hz", "high_hz", "zero_phase"}, message, prefix + "."))
+        if (!has_only(item, {"type", "mode", "order", "cutoff_hz", "low_hz", "high_hz", "zero_phase"}, message,
+                     prefix + "."))
             return fail(message);
         const auto mode_it = item.find("mode");
         if (mode_it == item.end() || !mode_it->is_string()) {
@@ -201,38 +204,46 @@ bool decode_operation(const json& item, ProcessingOperation& operation, Diagnost
             return fail(message);
         }
         options.order = static_cast<int>(order);
-        const bool uses_low = options.mode != FilterMode::HighPass;
-        const bool uses_high = options.mode != FilterMode::LowPass;
-        if (uses_low && !read_number(item, "low_hz", options.low_hz, message, prefix + ".", true))
-            return fail(message);
-        else if (!uses_low && item.contains("low_hz")) {
-            message = prefix + ".low_hz: not used by this filter mode";
-            return fail(message);
-        }
-        if (uses_high && !read_number(item, "high_hz", options.high_hz, message, prefix + ".", true))
-            return fail(message);
-        else if (!uses_high && item.contains("high_hz")) {
-            message = prefix + ".high_hz: not used by this filter mode";
-            return fail(message);
-        }
-        if (uses_low && !(options.low_hz > 0.0)) {
-            message = prefix + ".low_hz: expected a positive frequency";
-            return fail(message);
-        }
-        if (uses_high && !(options.high_hz > 0.0)) {
-            message = prefix + ".high_hz: expected a positive frequency";
-            return fail(message);
-        }
-        if (options.mode == FilterMode::BandPass || options.mode == FilterMode::BandStop) {
+        const bool band = options.mode == FilterMode::BandPass || options.mode == FilterMode::BandStop;
+        if (band) {
+            if (item.contains("cutoff_hz")) {
+                message = prefix + ".cutoff_hz: band filters use low_hz and high_hz";
+                return fail(message);
+            }
+            if (!read_number(item, "low_hz", options.low_hz, message, prefix + ".", true) ||
+                !read_number(item, "high_hz", options.high_hz, message, prefix + ".", true))
+                return fail(message);
+            if (!(options.low_hz > 0.0) || !(options.high_hz > 0.0)) {
+                message = prefix + ": the band limits must be positive";
+                return fail(message);
+            }
             if (!(options.low_hz < options.high_hz)) {
                 message = prefix + ": low_hz must be below high_hz";
                 return fail(message);
             }
+        } else {
+            if (item.contains("low_hz") || item.contains("high_hz")) {
+                message = prefix + ": low-pass and high-pass filters use cutoff_hz";
+                return fail(message);
+            }
+            if (!item.contains("cutoff_hz")) {
+                // Read the P7 shape with its actual semantics: a low-pass used
+                // low_hz and a high-pass used high_hz as the single cutoff.
+                const char* legacy = options.mode == FilterMode::LowPass ? "low_hz" : "high_hz";
+                if (item.contains(legacy) && item.at(legacy).is_number())
+                    options.cutoff_hz = item.at(legacy).get<double>();
+                else {
+                    message = prefix + ".cutoff_hz: required";
+                    return fail(message);
+                }
+            } else if (!read_number(item, "cutoff_hz", options.cutoff_hz, message, prefix + ".", true)) {
+                return fail(message);
+            }
+            if (!(options.cutoff_hz > 0.0)) {
+                message = prefix + ".cutoff_hz: expected a positive frequency";
+                return fail(message);
+            }
         }
-        if (options.mode == FilterMode::LowPass)
-            options.high_hz = options.low_hz;
-        if (options.mode == FilterMode::HighPass)
-            options.low_hz = options.high_hz;
         if (item.contains("zero_phase")) {
             const auto& flag = item.at("zero_phase");
             if (!flag.is_boolean()) {
@@ -303,8 +314,6 @@ json encode_operation(const ProcessingOperation& operation) {
                     item["start_seconds"] = *value.start_seconds;
                 if (value.end_seconds)
                     item["end_seconds"] = *value.end_seconds;
-            } else if constexpr (std::is_same_v<T, RemoveMeanOptions>) {
-                item["type"] = "remove_mean";
             } else if constexpr (std::is_same_v<T, DetrendOptions>) {
                 item["type"] = "detrend";
                 item["order"] = value.order;
@@ -312,12 +321,12 @@ json encode_operation(const ProcessingOperation& operation) {
                 item["type"] = "filter";
                 item["mode"] = std::string(name(value.mode));
                 item["order"] = value.order;
-                if (value.mode == FilterMode::LowPass || value.mode == FilterMode::BandPass)
+                if (value.mode == FilterMode::BandPass || value.mode == FilterMode::BandStop) {
                     item["low_hz"] = value.low_hz;
-                if (value.mode == FilterMode::HighPass || value.mode == FilterMode::BandPass)
                     item["high_hz"] = value.high_hz;
-                if (value.mode == FilterMode::LowPass)
-                    item["low_hz"] = value.low_hz;
+                } else {
+                    item["cutoff_hz"] = value.cutoff_hz;
+                }
                 item["zero_phase"] = value.zero_phase;
             } else if constexpr (std::is_same_v<T, IntegrationOptions>) {
                 item["type"] = "integrate";

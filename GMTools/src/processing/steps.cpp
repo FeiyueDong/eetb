@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <string>
 #include <utility>
@@ -36,35 +37,78 @@ OperationOutcome success(Trace trace, json parameters) {
 
 std::string trace_units(const Trace& trace) { return std::string(name(trace.unit)); }
 
+double snap_fraction(double value) {
+    // Rounds a floating-point index to an integer when it is within a small
+    // multiple of the machine epsilon, so 0.5 s at dt = 0.01 s lands exactly on
+    // sample 51 instead of 52 because of a 1e-17 rounding error.
+    const double nearest = std::round(value);
+    const double tolerance = 8.0 * std::numeric_limits<double>::epsilon() *
+                             std::max(1.0, std::abs(value));
+    return std::abs(value - nearest) <= tolerance ? nearest : value;
+}
+
 OperationOutcome apply_crop(const Trace& input, const CropOptions& options) {
     const std::size_t count = input.samples.size();
     if (count == 0)
         return fail_outcome("the channel has no samples");
-    const double dt = input.dt_seconds.value_or(0.0);
-    const bool by_time = options.start_seconds || options.end_seconds;
-    if (by_time && !(dt > 0.0))
-        return fail_outcome("cropping by time needs a sampling interval");
+
+    const bool has_samples = options.first_sample.has_value() || options.last_sample.has_value();
+    const bool has_time = options.start_seconds.has_value() || options.end_seconds.has_value();
+    if (has_samples == has_time)
+        return fail_outcome("cropping needs either a sample range or a time range, not both");
+    if (has_samples && !(options.first_sample && options.last_sample))
+        return fail_outcome("a sample crop needs both a first and a last sample");
+    if (has_time && !(options.start_seconds && options.end_seconds))
+        return fail_outcome("a time crop needs both a start and an end time");
 
     std::size_t first = 1;
     std::size_t last = count;
-    if (options.first_sample)
+    json parameters = json::object();
+    if (has_samples) {
+        if (*options.first_sample < 1)
+            return fail_outcome("the first sample must be 1 or greater");
+        if (*options.last_sample < *options.first_sample)
+            return fail_outcome("the last sample must not precede the first sample");
+        if (*options.last_sample > count)
+            return fail_outcome("the crop range " + std::to_string(*options.first_sample) + ".." +
+                                std::to_string(*options.last_sample) + " is outside the channel (" +
+                                std::to_string(count) + " samples)");
         first = *options.first_sample;
-    else if (options.start_seconds)
-        first = static_cast<std::size_t>(std::ceil(*options.start_seconds / dt)) + 1;
-    if (options.last_sample)
         last = *options.last_sample;
-    else if (options.end_seconds)
-        last = static_cast<std::size_t>(std::floor(*options.end_seconds / dt)) + 1;
-
-    if (first < 1 || last < first || last > count)
+        parameters["mode"] = "samples";
+    } else {
+        const std::optional<double> dt = input.dt_seconds;
+        if (!dt || !(*dt > 0.0) || !std::isfinite(*dt))
+            return fail_outcome("cropping by time needs a sampling interval");
+        const double start = *options.start_seconds;
+        const double end = *options.end_seconds;
+        if (!std::isfinite(start) || !std::isfinite(end) || start < 0.0 || end < 0.0)
+            return fail_outcome("crop times must be finite and non-negative");
+        if (end < start)
+            return fail_outcome("the end time must not precede the start time");
+        const double first_index = std::ceil(snap_fraction(start / *dt));
+        const double last_index = std::floor(snap_fraction(end / *dt));
+        if (!std::isfinite(first_index) || !std::isfinite(last_index) ||
+            first_index > static_cast<double>(count) || last_index > static_cast<double>(count))
+            return fail_outcome("the crop range is outside the channel (" + std::to_string(count) + " samples)");
+        if (last_index < first_index)
+            return fail_outcome("the crop range contains no samples");
+        first = static_cast<std::size_t>(first_index) + 1;
+        last = static_cast<std::size_t>(last_index) + 1;
+        parameters["mode"] = "time";
+        parameters["start_seconds"] = start;
+        parameters["end_seconds"] = end;
+        parameters["sampling_interval"] = *dt;
+    }
+    if (first > last || last > count)
         return fail_outcome("the crop range " + std::to_string(first) + ".." + std::to_string(last) +
                             " is outside the channel (" + std::to_string(count) + " samples)");
 
     Trace out = input;
     out.samples.assign(input.samples.begin() + static_cast<std::ptrdiff_t>(first - 1),
                        input.samples.begin() + static_cast<std::ptrdiff_t>(last));
-    if (dt > 0.0) {
-        const double offset = static_cast<double>(first - 1) * dt;
+    if (input.dt_seconds && *input.dt_seconds > 0.0) {
+        const double offset = static_cast<double>(first - 1) * *input.dt_seconds;
         if (out.relative_start_seconds)
             out.relative_start_seconds = *out.relative_start_seconds + offset;
         else
@@ -72,10 +116,11 @@ OperationOutcome apply_crop(const Trace& input, const CropOptions& options) {
         if (out.start_time)
             out.start_time = *out.start_time + std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                   std::chrono::duration<double>(offset));
+        out.attributes["processing.derived_relative_start"] = "true";
     }
-    json parameters = json::object();
     parameters["first_sample"] = first;
     parameters["last_sample"] = last;
+    parameters["samples"] = out.samples.size();
     return success(std::move(out), parameters);
 }
 
@@ -156,11 +201,32 @@ OperationOutcome apply_detrend(const Trace& input, const DetrendOptions& options
 
 OperationOutcome apply_butterworth(const Trace& input, const ButterworthOptions& options,
                                    const std::function<bool()>& stop) {
-    if (!input.dt_seconds || !(*input.dt_seconds > 0.0))
+    if (!input.dt_seconds || !(*input.dt_seconds > 0.0) || !std::isfinite(*input.dt_seconds))
         return fail_outcome("filtering needs a sampling interval");
+    if (options.order < 1 || options.order > 4)
+        return fail_outcome("the filter order must be between 1 and 4");
     const double sampling_rate = 1.0 / *input.dt_seconds;
+    const double nyquist = 0.5 * sampling_rate;
+    const bool band = options.mode == FilterMode::BandPass || options.mode == FilterMode::BandStop;
+    if (!band) {
+        if (!std::isfinite(options.cutoff_hz) || !(options.cutoff_hz > 0.0))
+            return fail_outcome("the cutoff frequency must be finite and positive");
+        if (!(options.cutoff_hz < nyquist))
+            return fail_outcome("the cutoff frequency must stay below the Nyquist frequency (" +
+                                std::to_string(nyquist) + " Hz)");
+    } else {
+        if (!std::isfinite(options.low_hz) || !std::isfinite(options.high_hz) ||
+            !(options.low_hz > 0.0) || !(options.high_hz > 0.0))
+            return fail_outcome("the band limits must be finite and positive");
+        if (!(options.low_hz < options.high_hz))
+            return fail_outcome("the lower band limit must stay below the upper limit");
+        if (!(options.high_hz < nyquist))
+            return fail_outcome("the band limits must stay below the Nyquist frequency (" +
+                                std::to_string(nyquist) + " Hz)");
+    }
     const std::optional<FilterCoefficients> coefficients =
-        design_butterworth(options.mode, options.order, options.low_hz, options.high_hz, sampling_rate);
+        design_butterworth(options.mode, options.order, options.cutoff_hz, options.low_hz, options.high_hz,
+                           sampling_rate);
     if (!coefficients)
         return fail_outcome("the filter parameters are outside the supported range for this sampling rate");
     std::vector<double> samples = input.samples;
@@ -174,16 +240,15 @@ OperationOutcome apply_butterworth(const Trace& input, const ButterworthOptions&
     json parameters = json::object();
     parameters["mode"] = std::string(name(options.mode));
     parameters["order"] = options.order;
-    if (options.mode == FilterMode::LowPass || options.mode == FilterMode::BandPass)
+    if (band) {
         parameters["low_hz"] = options.low_hz;
-    if (options.mode == FilterMode::HighPass || options.mode == FilterMode::BandPass)
         parameters["high_hz"] = options.high_hz;
-    if (options.mode == FilterMode::HighPass)
-        parameters["cutoff_hz"] = options.high_hz;
-    if (options.mode == FilterMode::LowPass)
-        parameters["cutoff_hz"] = options.low_hz;
+    } else {
+        parameters["cutoff_hz"] = options.cutoff_hz;
+    }
     parameters["zero_phase"] = options.zero_phase;
     parameters["sampling_rate_hz"] = sampling_rate;
+    parameters["padding_samples"] = static_cast<std::size_t>(filter_padding_length(*coefficients));
     return success(std::move(out), parameters);
 }
 
@@ -314,8 +379,6 @@ OperationOutcome apply_operation(const Trace& input, const ProcessingOperation& 
             using T = std::decay_t<decltype(value)>;
             if constexpr (std::is_same_v<T, CropOptions>)
                 return apply_crop(input, value);
-            else if constexpr (std::is_same_v<T, RemoveMeanOptions>)
-                return apply_remove_mean(input);
             else if constexpr (std::is_same_v<T, DetrendOptions>)
                 return apply_detrend(input, value);
             else if constexpr (std::is_same_v<T, ButterworthOptions>)

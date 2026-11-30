@@ -16,8 +16,8 @@ struct FilterCoefficients {
 // Designs a digital Butterworth filter with a bilinear transform (T = 2). The
 // returned coefficients are normalised to a[0] == 1 and keep the analog unity
 // gain point. Returns nullopt for parameters outside the supported range.
-std::optional<FilterCoefficients> design_butterworth(FilterMode mode, int order, double low_hz, double high_hz,
-                                                     double sampling_rate_hz);
+std::optional<FilterCoefficients> design_butterworth(FilterMode mode, int order, double cutoff_hz, double low_hz,
+                                                     double high_hz, double sampling_rate_hz);
 
 // Runs the filter forward (causal, zero initial state) or forward-backward with
 // odd-reflection padding and a steady-state initial condition. Returns false if
