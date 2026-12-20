@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""将 MonitoringDataConverter 的 Release 构建打包为 ZIP。
+"""将 MDConvert 的 Release 构建打包为 ZIP。
 
 用法：
     python3 scripts/package.py [--build] [--version X]
@@ -43,7 +43,7 @@ def platform_tag() -> str:
 def binary_path() -> Path:
     system = platform.system().lower()
     machine = platform.machine().lower()
-    exe = "monitoring_data_converter.exe" if system == "windows" else "monitoring_data_converter"
+    exe = "mdconvert.exe" if system == "windows" else "mdconvert"
     return ROOT / "build" / system / machine / "release" / exe
 
 
@@ -54,7 +54,7 @@ def build_if_requested(do_build: bool) -> None:
     if not xmake:
         raise SystemExit("未找到 xmake；请安装 xmake 并先构建 Release 版本")
     subprocess.run([xmake, "f", "-m", "release", "-y"], cwd=ROOT, check=True)
-    subprocess.run([xmake, "build", "monitoring_data_converter"], cwd=ROOT, check=True)
+    subprocess.run([xmake, "build", "mdconvert"], cwd=ROOT, check=True)
 
 
 def collect_files(binary: Path) -> list[tuple[Path, str]]:
@@ -65,6 +65,7 @@ def collect_files(binary: Path) -> list[tuple[Path, str]]:
         "1.20261220_monitoring_data_converter_implementation_report.md",
         "2.20261220_monitoring_data_converter_refinement_report.md",
         "3.20261220_monitoring_data_converter_validity_refinement_report.md",
+        "4.20261220_mdconvert_rename_report.md",
     ):
         doc = ROOT / "docs" / "dev" / name
         if doc.is_file():
@@ -98,7 +99,7 @@ def runtime_dependencies(binary: Path) -> str | None:
     if result.returncode != 0:
         return None
     return (
-        "MonitoringDataConverter Linux 运行依赖（ldd 输出）\n"
+        "MDConvert Linux 运行依赖（ldd 输出）\n"
         "目标机器需具备 OpenGL 3 / X11 图形环境和 GTK3（用于原生文件对话框）。\n\n"
         + result.stdout
     )
@@ -116,18 +117,18 @@ def main() -> int:
     if not binary.is_file():
         raise SystemExit(
             f"未找到 Release 可执行文件: {binary}\n"
-            "请先在项目目录执行 xmake f -m release && xmake build monitoring_data_converter，"
+            "请先在项目目录执行 xmake f -m release && xmake build mdconvert，"
             "或传 --build。"
         )
     tag = platform_tag()
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
-    archive = dist / f"MonitoringDataConverter-v{version}-{tag}.zip"
+    archive = dist / f"MDConvert-v{version}-{tag}.zip"
     files = collect_files(binary)
     deps = runtime_dependencies(binary)
 
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        root_name = f"MonitoringDataConverter-v{version}"
+        root_name = f"MDConvert-v{version}"
         for source, relative in files:
             zf.write(source, f"{root_name}/{relative}")
         if deps:

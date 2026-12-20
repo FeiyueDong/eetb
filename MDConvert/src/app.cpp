@@ -136,7 +136,8 @@ void glfw_window_size_callback(GLFWwindow *window, int width, int height) {
 } // namespace
 
 bool App::init() {
-    settings = load_settings(settings_file_path(), settings_warnings);
+    settings = load_settings_with_legacy(settings_file_path(), legacy_settings_file_path(),
+                                         settings_warnings);
     std::error_code directory_ec;
     std::filesystem::create_directories(config_directory(), directory_ec);
     export_settings = settings.export_defaults;
@@ -182,7 +183,7 @@ bool App::init() {
     settings.window_height = initial_height;
     glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
     window = glfwCreateWindow(initial_width, initial_height,
-                              "MonitoringDataConverter", nullptr, nullptr);
+                              "MDConvert", nullptr, nullptr);
     if (!window) {
         std::cerr << "无法创建窗口（请确认图形环境/OpenGL 可用）\n";
         glfwTerminate();

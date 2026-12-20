@@ -106,7 +106,7 @@ json optional_number(const std::optional<double> &value) {
     return value ? json(*value) : json(nullptr);
 }
 
-std::optional<std::filesystem::path> config_directory_impl() {
+std::optional<std::filesystem::path> config_root_directory() {
 #ifdef _WIN32
     const wchar_t *local = _wgetenv(L"LOCALAPPDATA");
     std::filesystem::path base;
@@ -117,28 +117,42 @@ std::optional<std::filesystem::path> config_directory_impl() {
     } else {
         return std::nullopt;
     }
-    return base / L"EETB" / L"MonitoringDataConverter";
+    return base / L"EETB";
 #else
     if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && *xdg) {
-        return std::filesystem::path(xdg) / "eetb" / "MonitoringDataConverter";
+        return std::filesystem::path(xdg) / "eetb";
     }
     if (const char *home = std::getenv("HOME"); home && *home) {
-        return std::filesystem::path(home) / ".config" / "eetb" / "MonitoringDataConverter";
+        return std::filesystem::path(home) / ".config" / "eetb";
     }
     return std::nullopt;
 #endif
 }
+
+std::filesystem::path config_directory_for(bool legacy) {
+#ifdef _WIN32
+    const std::filesystem::path leaf = legacy ? L"MonitoringDataConverter" : L"MDConvert";
+#else
+    const std::filesystem::path leaf = legacy ? "MonitoringDataConverter" : "MDConvert";
+#endif
+    if (const auto root = config_root_directory()) return *root / leaf;
+    std::error_code ec;
+    const auto temp = std::filesystem::temp_directory_path(ec);
+    if (!ec) return temp / "eetb" / leaf;
+    return std::filesystem::path(".eetb") / leaf;
+}
 } // namespace
 
 std::filesystem::path config_directory() {
-    if (const auto dir = config_directory_impl()) return *dir;
-    std::error_code ec;
-    const auto temp = std::filesystem::temp_directory_path(ec);
-    if (!ec) return temp / "eetb" / "MonitoringDataConverter";
-    return std::filesystem::path(".eetb") / "MonitoringDataConverter";
+    return config_directory_for(false);
 }
 
+std::filesystem::path legacy_config_directory() { return config_directory_for(true); }
+
 std::filesystem::path settings_file_path() { return config_directory() / "settings.json"; }
+std::filesystem::path legacy_settings_file_path() {
+    return legacy_config_directory() / "settings.json";
+}
 std::filesystem::path imgui_ini_path() { return config_directory() / "imgui.ini"; }
 
 AppSettings load_settings(const std::filesystem::path &path, std::vector<std::string> &warnings) {
@@ -249,6 +263,25 @@ AppSettings load_settings(const std::filesystem::path &path, std::vector<std::st
     if (root.contains("batch") && root.at("batch").is_object()) {
         read_bool(root.at("batch"), "overwrite", "batch.overwrite", warnings,
                   settings.batch_overwrite);
+    }
+    return settings;
+}
+
+AppSettings load_settings_with_legacy(const std::filesystem::path &path,
+                                      const std::filesystem::path &legacy_path,
+                                      std::vector<std::string> &warnings) {
+    std::error_code ec;
+    if (std::filesystem::exists(path, ec)) return load_settings(path, warnings);
+    ec.clear();
+    if (!std::filesystem::exists(legacy_path, ec)) return load_settings(path, warnings);
+
+    std::vector<std::string> legacy_warnings;
+    auto settings = load_settings(legacy_path, legacy_warnings);
+    if (legacy_warnings.empty()) {
+        warnings.push_back("未找到新位置配置，已读取旧位置配置: " + path_to_utf8(legacy_path) +
+                           "；保存时将写入 " + path_to_utf8(path));
+    } else {
+        warnings.insert(warnings.end(), legacy_warnings.begin(), legacy_warnings.end());
     }
     return settings;
 }

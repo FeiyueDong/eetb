@@ -921,6 +921,66 @@ void test_corrupt_and_settings(const fs::path &data_dir, const fs::path &temp) {
           "invalid settings fallback");
 }
 
+void test_settings_rename_compat(const fs::path &temp) {
+    const auto root = temp / "settings_rename";
+    fs::create_directories(root);
+    const auto new_path = root / "MDConvert" / "settings.json";
+    const auto legacy_path = root / "MonitoringDataConverter" / "settings.json";
+    AppSettings legacy_settings;
+    legacy_settings.dark_theme = true;
+    legacy_settings.window_width = 1500;
+    legacy_settings.window_height = 950;
+    std::string error;
+    check(save_settings(legacy_path, legacy_settings, error),
+          "save legacy settings: " + error);
+
+    // 新位置不存在时读取旧位置配置，且不删除旧文件。
+    std::vector<std::string> warnings;
+    check(!fs::exists(new_path), "new settings absent before migration");
+    const auto fallback = load_settings_with_legacy(new_path, legacy_path, warnings);
+    check(fallback.dark_theme && fallback.window_width == 1500 &&
+              fallback.window_height == 950,
+          "legacy settings read when new missing");
+    check(!warnings.empty() && warnings.front().find("旧位置配置") != std::string::npos,
+          "legacy settings read notice");
+    check(fs::exists(legacy_path), "legacy settings retained after read");
+
+    // 正常保存写入新位置，旧配置继续保留。
+    check(save_settings(new_path, fallback, error), "save migrated settings: " + error);
+    check(fs::exists(new_path) && fs::exists(legacy_path),
+          "migration writes new config and keeps legacy");
+
+    // 新位置已有有效配置时优先使用新配置，不被旧配置覆盖。
+    AppSettings new_settings = fallback;
+    new_settings.window_width = 1700;
+    new_settings.window_height = 1000;
+    check(save_settings(new_path, new_settings, error), "save new settings: " + error);
+    warnings.clear();
+    const auto prefer_new = load_settings_with_legacy(new_path, legacy_path, warnings);
+    check(prefer_new.window_width == 1700 && prefer_new.window_height == 1000 &&
+              warnings.empty(),
+          "new settings take precedence over legacy");
+
+    // 旧位置配置损坏时不阻止启动、使用默认值，且不删除旧文件。
+    const auto corrupt_new = root / "corrupt_new" / "settings.json";
+    const auto corrupt_legacy = root / "corrupt_legacy" / "settings.json";
+    fs::create_directories(corrupt_legacy.parent_path());
+    {
+        std::ofstream out(corrupt_legacy, std::ios::binary);
+        out << "{ invalid json";
+    }
+    warnings.clear();
+    const auto corrupt = load_settings_with_legacy(corrupt_new, corrupt_legacy, warnings);
+    check(!warnings.empty(), "corrupt legacy settings warned");
+    check(corrupt.window_width == 1280 && corrupt.window_height == 860,
+          "corrupt legacy settings fall back to defaults");
+    check(fs::exists(corrupt_legacy), "corrupt legacy settings not deleted");
+
+    check(config_directory().filename() == "MDConvert", "new config directory name");
+    check(legacy_config_directory().filename() == "MonitoringDataConverter",
+          "legacy config directory name");
+}
+
 void test_zero_sensitivity_and_quantity(const fs::path &data_dir, const fs::path &temp) {
     const auto source_path = data_dir / "mseed" / "dat-xm001-gs001-a1-20260126-14.mseed";
     std::vector<char> bytes;
@@ -1505,7 +1565,7 @@ int main(int argc, char **argv) {
     const fs::path project_dir = argc > 1 ? fs::path(argv[1]) : fs::current_path();
     const fs::path data_dir = project_dir / "resource" / "data";
     const fs::path temp = fs::temp_directory_path() /
-                          ("mdc_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+                          ("mdconvert_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     try {
         fs::create_directories(temp);
         test_sit_fixture(project_dir);
@@ -1520,6 +1580,7 @@ int main(int argc, char **argv) {
         test_invalid_plot_points(temp);
         test_scale(temp);
         test_corrupt_and_settings(data_dir, temp);
+        test_settings_rename_compat(temp);
         test_batch_naming();
         test_batch_conversion(data_dir, temp);
         std::cout << "PASS: " << checks << " checks\n";

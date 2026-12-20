@@ -528,7 +528,7 @@ void draw_main_window(App &app) {
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
         ImGuiWindowFlags_NoSavedSettings;
-    ImGui::Begin("MonitoringDataConverter##main", nullptr, main_flags);
+    ImGui::Begin("MDConvert##main", nullptr, main_flags);
 
     const bool busy = app.busy();
     ImGui::BeginDisabled(busy);

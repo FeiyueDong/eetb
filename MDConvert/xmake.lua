@@ -1,5 +1,5 @@
 set_xmakever("3.0.0")
-set_project("MonitoringDataConverter")
+set_project("MDConvert")
 set_version("0.1.0")
 set_languages("cxx20")
 set_encodings("utf-8")
@@ -20,7 +20,7 @@ option_end()
 option("build_tests")
     set_default(false)
     set_showmenu(true)
-    set_description("Build the core verification executable (mdc_tests)")
+    set_description("Build the core verification executable (mdconvert_tests)")
 option_end()
 
 add_requires("nlohmann_json 3.12.0")
@@ -31,7 +31,7 @@ if has_config("build_gui") then
     add_requires("nfd 1.4.1")
 end
 
-target("mdc_core")
+target("mdconvert_core")
     set_kind("static")
     add_includedirs("src", {public = true})
     add_packages("nlohmann_json", {public = true})
@@ -42,9 +42,9 @@ target("mdc_core")
 target_end()
 
 if has_config("build_gui") then
-    target("monitoring_data_converter")
+    target("mdconvert")
         set_kind("binary")
-        add_deps("mdc_core")
+        add_deps("mdconvert_core")
         add_packages("imgui", "glfw", "nfd", "nlohmann_json")
         add_includedirs("src", "third_party/implot")
         add_files("src/main.cpp", "src/app.cpp", "src/ui/*.cpp",
@@ -63,9 +63,9 @@ if has_config("build_gui") then
 end
 
 if has_config("build_tests") then
-    target("mdc_tests")
+    target("mdconvert_tests")
         set_kind("binary")
-        add_deps("mdc_core")
+        add_deps("mdconvert_core")
         add_includedirs("src")
         add_packages("nlohmann_json")
         add_files("tests/test_core.cpp")
@@ -74,9 +74,9 @@ if has_config("build_tests") then
 
     if has_config("build_gui") then
         -- 无窗口界面冒烟测试：只创建 ImGui/ImPlot 上下文，不创建 GLFW 窗口、不截图。
-        target("mdc_ui_smoke")
+        target("mdconvert_ui_smoke")
             set_kind("binary")
-            add_deps("mdc_core")
+            add_deps("mdconvert_core")
             add_includedirs("src", "third_party/implot")
             add_packages("imgui", "glfw", "nfd", "nlohmann_json")
             add_files("tests/test_ui_smoke.cpp", "src/app.cpp", "src/ui/*.cpp",

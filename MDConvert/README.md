@@ -1,6 +1,6 @@
-# MonitoringDataConverter
+# MDConvert
 
-EETB 中的轻量级监测数据转换工具，用于读取、查看和转换 REST 项目中已处理的三类监测文件：二进制 DAT、TDMS 和 Modified mSEED。程序使用 C++20、Dear ImGui、ImPlot、GLFW/OpenGL 3 和 xmake 独立构建，不依赖 Qt 或 REST 完整工程环境。
+MDConvert（Monitoring Data Converter，监测数据转换工具）是 EETB 中的轻量级监测数据转换工具，用于读取、查看和转换 REST 项目中已处理的三类监测文件：二进制 DAT、TDMS 和 Modified mSEED。程序使用 C++20、Dear ImGui、ImPlot、GLFW/OpenGL 3 和 xmake 独立构建，不依赖 Qt 或 REST 完整工程环境。
 
 ## 功能
 
@@ -27,7 +27,7 @@ EETB 中的轻量级监测数据转换工具，用于读取、查看和转换 RE
 ## 目录
 
 ```text
-MonitoringDataConverter/
+MDConvert/
 ├── xmake.lua                独立构建配置
 ├── src/
 │   ├── main.cpp
@@ -53,34 +53,34 @@ MonitoringDataConverter/
 - Linux：X11、OpenGL 和 GTK3 开发库（用于原生文件对话框），以及 `pkg-config`、CMake（xmake 构建依赖包时使用）
 - Windows：MSVC（运行库统一为 `MD`/`MDd`）
 
-常用命令（在 `MonitoringDataConverter/` 目录执行）：
+常用命令（在 `MDConvert/` 目录执行）：
 
 ```bash
 xmake f -m release
 xmake
-xmake run monitoring_data_converter
+xmake run mdconvert
 ```
 
 只构建核心库或关闭 GUI：
 
 ```bash
 xmake f -m release --build_gui=n
-xmake build mdc_core
+xmake build mdconvert_core
 ```
 
 构建并运行核心测试：
 
 ```bash
 xmake f -m release --build_tests=y
-xmake build mdc_tests
-xmake run mdc_tests
+xmake build mdconvert_tests
+xmake run mdconvert_tests
 
 # 可选：无窗口界面绘制冒烟测试（不创建 GLFW 窗口、不截图）
-xmake build mdc_ui_smoke
-xmake run mdc_ui_smoke
+xmake build mdconvert_ui_smoke
+xmake run mdconvert_ui_smoke
 ```
 
-> 测试命令需要从项目目录启动，读取 `resource/data/` 下的本地样本。也可以给可执行文件传入项目目录：`mdc_tests /path/to/MonitoringDataConverter`。`mdc_ui_smoke` 只创建 ImGui/ImPlot 上下文并绘制空状态、主界面/三张时程图、导出、批量、设置和错误弹窗，用于捕捉界面代码中的 API 误用/断言；不替代真实桌面窗口和人工视觉检查。
+> 测试命令需要从项目目录启动，读取 `resource/data/` 下的本地样本。也可以给可执行文件传入项目目录：`mdconvert_tests /path/to/MDConvert`。`mdconvert_ui_smoke` 只创建 ImGui/ImPlot 上下文并绘制空状态、主界面/三张时程图、导出、批量、设置和错误弹窗，用于捕捉界面代码中的 API 误用/断言；不替代真实桌面窗口和人工视觉检查。
 
 仅当目录权限受限（例如当前用户主目录只读）时，可把 xmake 配置与包缓存放到项目内：
 
@@ -162,17 +162,22 @@ XMAKE_CONFIGDIR="$PWD/.xmake" XMAKE_GLOBALDIR="$PWD/.xmake-global" xmake
 
 配置文件位置：
 
-- Windows：`%LOCALAPPDATA%/EETB/MonitoringDataConverter/settings.json`
-- Linux：`$XDG_CONFIG_HOME/eetb/MonitoringDataConverter/settings.json`，未设置时使用 `~/.config/eetb/MonitoringDataConverter/settings.json`
+- Windows：`%LOCALAPPDATA%/EETB/MDConvert/settings.json`
+- Linux：`$XDG_CONFIG_HOME/eetb/MDConvert/settings.json`，未设置时使用 `~/.config/eetb/MDConvert/settings.json`
 
 ImGui 布局文件 `imgui.ini` 保存在同一目录。配置文件缺失时使用默认值；损坏或字段无效时安全回退并提示。
 
+从原名称 `MonitoringDataConverter` 更名后，若新位置尚无 `settings.json` 而旧位置
+`.../EETB/MonitoringDataConverter/settings.json`（Linux 为 `.../eetb/MonitoringDataConverter/settings.json`）存在有效配置，
+程序会兼容读取旧配置并在正常退出保存时写入新位置；旧文件不会自动删除。新位置已有配置时优先使用新配置；旧配置损坏时沿用容错规则并提示，不阻止启动。
+
 ## 测试与验证状态
 
-- `mdc_tests` 当前通过 **2741** 项检查，覆盖真实样本读取（DAT、TDMS、两个 Modified mSEED 文件、两个 TDMS 文件）、数值/统计对照、零灵敏度/缺失灵敏度及备用与手动换算、物理量未知确认与非加速度保护、单位与通道映射、导出格式、时间列精度（50/100/128/200/250/500/1000/60 Hz 与长记录末端）、异常约束、Min-Max 绘图点、720000 × 3 通道 CSV 导出以及批量成功/失败/跳过/任务内冲突/取消/覆盖场景。本轮新增了含 NaN/+Inf/-Inf 的合成 TDMS 读取、原始/当前输出统计、换算新增溢出、最终输出单位溢出、三种异常值策略、未选异常通道、条件不放宽、原始数据保护、单/批量文本一致性与替换计数、全无效/单点有效/高密度异常绘图点以及悬浮时间格式辅助检查。
-- 详细记录见 [docs/dev/1.20261220_monitoring_data_converter_implementation_report.md](docs/dev/1.20261220_monitoring_data_converter_implementation_report.md)，前两轮界面优化与修复记录见 [docs/dev/2.20261220_monitoring_data_converter_refinement_report.md](docs/dev/2.20261220_monitoring_data_converter_refinement_report.md)，本轮数据有效性与界面细节记录见 [docs/dev/3.20261220_monitoring_data_converter_validity_refinement_report.md](docs/dev/3.20261220_monitoring_data_converter_validity_refinement_report.md)。
-- 当前构建、核心测试和无窗口界面绘制冒烟测试在 Linux x86_64 上完成。`mdc_ui_smoke` 已绘制空状态、正常主界面、含异常样本主界面、详细信息、当前文件参数、导出预览的三种策略、批量、设置、全无效、单点有效和错误弹窗，并检查数据范围与有效性统计；它不创建 GLFW 窗口、不渲染像素。更早一轮曾通过主机 Xwayland 实际启动 GUI 并抓取初始界面截图（见 [docs/validation/gui_launch_20261220.md](docs/validation/gui_launch_20261220.md)）。
-- 当前工具环境默认没有 `DISPLAY`，本轮按照规划未自行启动真实桌面视觉检查、截图比对或自动化鼠标操作；**默认最大化窗口、普通尺寸恢复、悬浮提示布局与时间显示、异常样本断线/标记、导出/批量弹窗中的异常值策略及原生文件对话框仍需用户在桌面环境确认**。没有真实桌面验证时，不以核心测试通过替代 GUI 验收。
+- `mdconvert_tests` 当前通过 **2755** 项检查，覆盖真实样本读取（DAT、TDMS、两个 Modified mSEED 文件、两个 TDMS 文件）、数值/统计对照、零灵敏度/缺失灵敏度及备用与手动换算、物理量未知确认与非加速度保护、单位与通道映射、导出格式、时间列精度（50/100/128/200/250/500/1000/60 Hz 与长记录末端）、异常约束、Min-Max 绘图点、720000 × 3 通道 CSV 导出以及批量成功/失败/跳过/任务内冲突/取消/覆盖场景。测试还覆盖含 NaN/+Inf/-Inf 的合成 TDMS 读取、原始/当前输出统计、换算新增溢出、最终输出单位溢出、三种异常值策略、未选异常通道、条件不放宽、原始数据保护、单/批量文本一致性与替换计数、全无效/单点有效/高密度异常绘图点、悬浮时间格式辅助检查，以及更名后新配置优先、旧配置兼容读取、保存写入新位置、旧文件保留和损坏配置回退。
+- 详细记录见 [docs/dev/1.20261220_monitoring_data_converter_implementation_report.md](docs/dev/1.20261220_monitoring_data_converter_implementation_report.md)，前两轮界面优化与修复记录见 [docs/dev/2.20261220_monitoring_data_converter_refinement_report.md](docs/dev/2.20261220_monitoring_data_converter_refinement_report.md)，数据有效性与界面细节记录见 [docs/dev/3.20261220_monitoring_data_converter_validity_refinement_report.md](docs/dev/3.20261220_monitoring_data_converter_validity_refinement_report.md)。
+- 更名及配置兼容记录见 [docs/dev/4.20261220_mdconvert_rename_report.md](docs/dev/4.20261220_mdconvert_rename_report.md)。历史开发与验证文档保留原名，当前文档统一使用 MDConvert。
+- 当前构建、核心测试和无窗口界面绘制冒烟测试在 Linux x86_64 上完成。`mdconvert_ui_smoke` 已绘制空状态、正常主界面、含异常样本主界面、详细信息、当前文件参数、导出预览的三种策略、批量、设置、全无效、单点有效和错误弹窗，并检查数据范围与有效性统计；它不创建 GLFW 窗口、不渲染像素。更早一轮曾通过主机 Xwayland 实际启动 GUI 并抓取初始界面截图（见 [docs/validation/gui_launch_20261220.md](docs/validation/gui_launch_20261220.md)）。
+- 当前工具环境默认没有 `DISPLAY`；本次更名未自行启动真实桌面视觉检查、截图比对或自动化鼠标操作。**窗口标题、默认最大化窗口、普通尺寸恢复、悬浮提示布局与时间显示、异常样本断线/标记、导出/批量弹窗中的异常值策略及原生文件对话框仍需用户在桌面环境确认**。没有真实桌面验证时，不以核心测试通过替代 GUI 验收。
 - Windows 构建与运行尚未验证，不宣称已通过。
 
 ## 已知限制
@@ -180,7 +185,7 @@ ImGui 布局文件 `imgui.ini` 保存在同一目录。配置文件缺失时使�
 - 不提供标准 miniSEED 2/3 的完整支持；仅支持上述已知修改版结构。
 - TDMS 不支持交错、大端、DAQmx、多维数组、可变长度/字符串原始通道；这些情况会给出明确错误或跳过说明。
 - 不提供滤波、去趋势、积分、频谱、重采样、自动时间同步、补齐、伪插值或数据诊断。
-- 异常值替换（`NaN` 或 `0`）只改变导出文本的通道数值单元格，不是数据修复；`NaN` 是文本缺失值标记，不保证所有第三方软件可直接解析，`0` 也可能被误认为真实零响应。本轮不提供删除样本、插值或整行处理。
+- 异常值替换（`NaN` 或 `0`）只改变导出文本的通道数值单元格，不是数据修复；`NaN` 是文本缺失值标记，不保证所有第三方软件可直接解析，`0` 也可能被误认为真实零响应。工具不提供删除样本、插值或整行处理。
 - 批量转换不支持自定义命名表达式；输入格式和参数在批量任务中统一配置，不支持逐文件单独设置。
 - 批量转换暂不提供逐文件的通道映射/选择界面；方向无法自动确定、方向冲突或解析到超过 3 个通道且需要人工选择的文件会在批量结果中标为失败并保留原因，可先在单文件界面处理。
 - 读取默认设置目前只持久化各格式的备用灵敏度（启用状态与有效值分别保存）；当前文件的方向映射、灵敏度等手动修改不会自动保存为后续文件的默认值。
@@ -202,4 +207,4 @@ ImGui 布局文件 `imgui.ini` 保存在同一目录。配置文件缺失时使�
 python3 scripts/package.py
 ```
 
-脚本生成 `dist/MonitoringDataConverter-v0.1.0-<平台>-<架构>.zip`，包含可执行文件、README、格式说明和许可文件；Linux 上会附加 `RUNTIME_DEPENDENCIES.txt`（`ldd` 结果），便于核对系统图形库/GTK 依赖。脚本不负责在没有图形环境的机器上替用户安装系统依赖。
+脚本生成 `dist/MDConvert-v0.1.0-<平台>-<架构>.zip`，包含可执行文件、README、格式说明和许可文件；Linux 上会附加 `RUNTIME_DEPENDENCIES.txt`（`ldd` 结果），便于核对系统图形库/GTK 依赖。脚本不负责在没有图形环境的机器上替用户安装系统依赖。

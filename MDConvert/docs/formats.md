@@ -1,6 +1,6 @@
 # 支持格式与数据解释规则
 
-本文记录 MonitoringDataConverter 当前实际读取的格式、真实样本核对结果、换算公式以及与 REST/GMTools 实现来源的关系。未在本文列出的格式变体不宣称支持。
+本文记录 MDConvert（Monitoring Data Converter，监测数据转换工具）当前实际读取的格式、真实样本核对结果、换算公式以及与 REST/GMTools 实现来源的关系。未在本文列出的格式变体不宣称支持。
 
 ## 1. 总则
 
