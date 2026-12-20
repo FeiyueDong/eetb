@@ -61,6 +61,15 @@ def collect_files(binary: Path) -> list[tuple[Path, str]]:
     files: list[tuple[Path, str]] = [(binary, binary.name)]
     files.append((ROOT / "README.md", "README.md"))
     files.append((ROOT / "docs" / "formats.md", "docs/formats.md"))
+    impl_doc = ROOT / "docs" / "dev" / "20261220_monitoring_data_converter_implementation_report.md"
+    if impl_doc.is_file():
+        files.append((impl_doc, "docs/dev/" + impl_doc.name))
+    gui_doc = ROOT / "docs" / "validation" / "gui_launch_20261220.md"
+    if gui_doc.is_file():
+        files.append((gui_doc, "docs/validation/" + gui_doc.name))
+    gui_png = ROOT / "docs" / "validation" / "gui_launch_empty_20261220.png"
+    if gui_png.is_file():
+        files.append((gui_png, "docs/validation/" + gui_png.name))
     files.append((ROOT / "licenses" / "THIRD_PARTY.md", "licenses/THIRD_PARTY.md"))
     rest_license = ROOT / "licenses" / "REST-data-MIT.txt"
     if rest_license.exists():

@@ -82,7 +82,8 @@
 - 720000 × 3 通道 CSV（含时间列）导出耗时约 0.216 秒（核心测试环境，仅作基本性能记录，不是跨平台基准）。
 - 打包：`python3 scripts/package.py` 生成 Linux ZIP；Linux 包内附 `ldd` 结果。
 - 无窗口界面绘制冒烟测试 `mdc_ui_smoke`：`UI SMOKE PASS`。它只创建 ImGui/ImPlot 上下文并依次绘制空状态主界面、加载真实 DAT 后的主界面与三张时程图、导出弹窗、批量转换弹窗、设置弹窗和错误弹窗，不创建 GLFW 窗口、不渲染到屏幕、不截图，用于验证界面绘制代码的 API 使用和断言。
-- GUI 真实窗口启动/视觉检查：当前环境没有图形显示器；尝试使用 Xvfb 启动时 Xvfb 因环境中的 NVIDIA/EGL 驱动问题崩溃，未能完成应用启动。按照规划未进行自动截图或界面视觉比对，界面最终效果需要用户在真实桌面环境检查。构建成功和无窗口绘制通过不等同于 GUI 桌面运行验收通过。
+- GUI 真实窗口启动：后续通过主机 KDE Wayland 的 Xwayland（`DISPLAY=:1`、主机 XAUTHORITY、`__GLX_VENDOR_LIBRARY_NAME=mesa`）成功启动 `xmake run monitoring_data_converter`，窗口持续运行并通过截图确认实际窗口绘制了工具栏、文件信息区、EW/NS/UD 三个占位图区域和状态栏，中文字体显示正常。记录与截图见 `docs/validation/gui_launch_20261220.md` 和 `docs/validation/gui_launch_empty_20261220.png`。
+- 尚未验证：鼠标点击、拖放和原生文件对话框，以及加载数据后的实际屏幕视觉/交互；这些需要用户在真实桌面环境人工检查。构建成功、无窗口绘制通过和空状态窗口启动成功不等同于完整界面验收通过。
 
 ## 4. 未完成事项与已知限制
 

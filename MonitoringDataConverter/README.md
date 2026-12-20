@@ -153,7 +153,8 @@ ImGui 布局文件 `imgui.ini` 保存在同一目录。配置文件缺失时使�
 
 - `mdc_tests` 当前通过 **2294** 项检查，覆盖真实样本读取（DAT、TDMS、两个 Modified mSEED 文件、两个 TDMS 文件）、数值/统计对照、换算、单位、通道映射、导出格式、异常约束、Min-Max 绘图点、720000 × 3 通道 CSV 导出以及批量成功/失败/跳过/任务内冲突/取消/覆盖场景。
 - 详细记录见 [docs/dev/20261220_monitoring_data_converter_implementation_report.md](docs/dev/20261220_monitoring_data_converter_implementation_report.md)。
-- 当前构建、核心测试和无窗口界面绘制冒烟测试在 Linux x86_64 上完成；GUI 可执行文件已在 Linux 上编译链接成功，但本开发环境没有可用图形显示（Xvfb 受图形驱动限制无法启动），**未进行真实窗口启动和视觉验证**，最终交互效果需要用户在带显示器的环境检查。
+- 当前构建、核心测试和无窗口界面绘制冒烟测试在 Linux x86_64 上完成；已通过主机 Xwayland 实际启动 GUI 窗口并抓取初始界面截图，确认工具栏、信息区、三个方向占位区和状态栏正常绘制（见 [docs/validation/gui_launch_20261220.md](docs/validation/gui_launch_20261220.md)）。
+- 当前工具环境默认没有 `DISPLAY`，直接执行会报 X11 缺显示；需在带主机显示环境变量的终端运行（本机验证命令见上述验证记录）。**加载数据后的实际界面交互、原生文件对话框和人工视觉检查尚未完成**，最终交互效果仍需要用户实际使用确认。
 - Windows 构建与运行尚未验证，不宣称已通过。
 
 ## 已知限制
