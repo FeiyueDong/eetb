@@ -2,9 +2,11 @@
 
 #include "gmtools/gmtools.hpp"
 #include "processing_detail.hpp"
+#include "formats/text_provenance.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -60,14 +62,21 @@ std::string implementation_name(const ProcessingOperation& operation) {
         operation);
 }
 
-std::string trace_snapshot(const Trace& trace) {
+json trace_snapshot(const Trace& trace) {
     json snapshot = json::object();
     snapshot["samples"] = trace.samples.size();
     if (trace.dt_seconds)
         snapshot["dt"] = *trace.dt_seconds;
     snapshot["quantity"] = std::string(name(trace.quantity));
     snapshot["unit"] = std::string(name(trace.unit));
-    return snapshot.dump();
+    if (trace.relative_start_seconds) {
+        snapshot["relative_start"] = *trace.relative_start_seconds;
+        if (trace.attributes.contains("processing.derived_relative_start"))
+            snapshot["relative_start_from_samples"] = true;
+    }
+    if (trace.start_time)
+        snapshot["start_utc"] = timestamp(*trace.start_time);
+    return snapshot;
 }
 
 Diagnostic make_diagnostic(Severity severity, std::string message, std::size_t channel) {
@@ -123,19 +132,43 @@ ProcessingResult process_trace(const Trace& source, std::size_t source_channel, 
         return result;
     }
 
+    if ((source.dt_seconds && (!std::isfinite(*source.dt_seconds) || *source.dt_seconds <= 0.0)) ||
+        (source.relative_start_seconds && !std::isfinite(*source.relative_start_seconds))) {
+        result.state = ProcessingState::Failed;
+        result.diagnostics.push_back(make_diagnostic(Severity::Error, "invalid source timing", source_channel));
+        return result;
+    }
+    for (std::size_t i = 0; i < source.samples.size(); ++i) {
+        if ((i % 4096) == 0 && stop && stop()) {
+            result.state = ProcessingState::Cancelled;
+            result.diagnostics.push_back(make_diagnostic(Severity::Warning, "processing was cancelled", source_channel));
+            return result;
+        }
+        if (!std::isfinite(source.samples[i])) {
+            result.state = ProcessingState::Failed;
+            result.diagnostics.push_back(make_diagnostic(Severity::Error, "the channel contains a non-finite sample",
+                                                         source_channel));
+            return result;
+        }
+    }
+
     Trace working = source;
     std::vector<ProcessingStepRecord> records;
 
-    // Existing history is a list of facts; a new run appends to it instead of
-    // replacing the previous one.
-    std::vector<json> history;
-    const auto existing = working.attributes.find("history.processing.steps");
-    if (existing != working.attributes.end()) {
-        const json parsed = json::parse(existing->second, nullptr, false);
-        if (!parsed.is_discarded() && parsed.is_array()) {
-            for (const json& event : parsed)
-                if (event.is_object())
-                    history.push_back(event);
+    json history;
+    try {
+        history = detail::recorded_provenance(working);
+    } catch (const std::exception& problem) {
+        result.state = ProcessingState::Failed;
+        result.diagnostics.push_back(make_diagnostic(Severity::Error, problem.what(), source_channel));
+        return result;
+    }
+    const bool has_original_history = working.attributes.contains("history.steps");
+    if (!has_original_history) {
+        for (const auto* label : {"original_quantity", "original_unit"}) {
+            const auto found = working.attributes.find(std::string{"source."} + label);
+            if (found != working.attributes.end())
+                working.attributes.try_emplace(std::string{"history."} + label, found->second);
         }
     }
     std::vector<json> runs;
@@ -195,7 +228,8 @@ ProcessingResult process_trace(const Trace& source, std::size_t source_channel, 
     // Comparison offsets are computed from the operations themselves; they do
     // not reuse the absolute UTC or relative origin of the source record.
     double offset_seconds = 0.0;
-    bool offset_seconds_known = source.dt_seconds.has_value() && *source.dt_seconds > 0.0;
+    const bool offset_seconds_known = source.dt_seconds.has_value();
+    bool same_grid = true;
     std::size_t offset_samples = 0;
     bool saw_crop = false;
     double resample_shift = 0.0;
@@ -209,9 +243,9 @@ ProcessingResult process_trace(const Trace& source, std::size_t source_channel, 
                 Severity::Warning, "processing was cancelled before step " + std::to_string(index + 1), source_channel));
             return result;
         }
-        const std::string before = trace_snapshot(working);
-        const std::optional<double> before_span = working.sample_span();
-        const detail::OperationOutcome outcome = detail::apply_operation(working, operation, stop);
+        const json before = trace_snapshot(working);
+        const auto before_dt = working.dt_seconds;
+        auto outcome = detail::apply_operation(working, operation, stop);
         if (outcome.error == "cancelled") {
             result.state = ProcessingState::Cancelled;
             result.diagnostics.push_back(make_diagnostic(
@@ -228,51 +262,39 @@ ProcessingResult process_trace(const Trace& source, std::size_t source_channel, 
         }
 
         json parameters = json::parse(outcome.parameters);
-        working = outcome.trace;
+        working = std::move(outcome.trace);
 
         if (std::holds_alternative<CropOptions>(operation)) {
             saw_crop = true;
-            const std::size_t first = parameters.value("first_sample", 1);
-            offset_samples += first > 0 ? first - 1 : 0;
-            if (before_span && working.dt_seconds) {
-                // The offset of a crop is (first - 1) samples at the interval of
-                // the step input, which is the interval recorded before the step.
-                const json before_json = json::parse(before);
-                const auto interval = before_json.find("dt");
-                if (interval != before_json.end() && interval->is_number() && interval->get<double>() > 0.0) {
-                    offset_seconds += static_cast<double>(first - 1) * interval->get<double>();
-                } else {
-                    offset_seconds_known = false;
-                }
-            } else {
-                offset_seconds_known = false;
-            }
+            const auto first = parameters.at("first_sample").get<std::size_t>();
+            if (same_grid)
+                offset_samples += first - 1;
+            if (before_dt)
+                offset_seconds += parameters.at("elapsed_offset_seconds").get<double>();
         }
         if (std::holds_alternative<ResampleOptions>(operation)) {
+            same_grid = same_grid && before_dt == working.dt_seconds;
             saw_resample = true;
-            if (before_span && working.sample_span()) {
-                const double delta = *working.sample_span() - *before_span;
-                if (std::isfinite(delta)) {
-                    resample_shift = delta;
-                } else {
-                    saw_resample = false;
-                }
-            } else {
-                saw_resample = false;
-            }
+            resample_shift = parameters.at("end_shift_seconds").get<double>();
         }
 
         json record = json::object();
         record["type"] = "processing";
+        record["step_index"] = index + 1;
         record["operation"] = operation_name(operation);
         record["implementation"] = implementation_name(operation);
         record["parameters"] = parameters;
-        record["input"] = json::parse(before);
-        record["output"] = json::parse(trace_snapshot(working));
-        history.push_back(record);
+        record["input"] = before;
+        record["output"] = trace_snapshot(working);
         records.push_back(ProcessingStepRecord{operation_name(operation), implementation_name(operation),
-                                               std::move(parameters.dump()), before,
-                                               json::parse(trace_snapshot(working)).dump()});
+                                               parameters.dump(), before.dump(), record["output"].dump()});
+        history.push_back(std::move(record));
+    }
+
+    if (stop && stop()) {
+        result.state = ProcessingState::Cancelled;
+        result.diagnostics.push_back(make_diagnostic(Severity::Warning, "processing was cancelled", source_channel));
+        return result;
     }
 
     if (!history.empty()) {
@@ -282,7 +304,12 @@ ProcessingResult process_trace(const Trace& source, std::size_t source_channel, 
             run["steps"] = history.size() - event_start;
             runs.push_back(std::move(run));
         }
-        working.attributes["history.processing.steps"] = json(history).dump();
+        json steps = json::array();
+        for (const auto& event : history)
+            if (event.value("type", "") == "processing" || event.value("type", "") == "archive")
+                steps.push_back(event);
+        working.attributes["history.steps"] = history.dump();
+        working.attributes["history.processing.steps"] = steps.dump();
         working.attributes["history.processing.runs"] = json(runs).dump();
         working.attributes["history.processing.recipe"] = recipe.name;
     }
@@ -292,17 +319,17 @@ ProcessingResult process_trace(const Trace& source, std::size_t source_channel, 
     processed.source_channel = source_channel;
     processed.trace = std::move(working);
     processed.steps = std::move(records);
-    if (saw_crop) {
-        if (offset_seconds_known && offset_seconds > 0.0) {
-            processed.elapsed_offset_seconds = offset_seconds;
-            if (source.dt_seconds && *source.dt_seconds > 0.0)
-                processed.sample_offset = static_cast<std::size_t>(
-                    std::llround(offset_seconds / *source.dt_seconds));
-        } else if (!offset_seconds_known && offset_samples > 0) {
-            processed.sample_offset = offset_samples;
-        } else if (offset_samples > 0) {
-            processed.sample_offset = offset_samples;
-        }
+    if (saw_crop && offset_seconds_known)
+        processed.elapsed_offset_seconds = offset_seconds;
+    if (saw_crop && same_grid) {
+        processed.sample_offset = offset_samples;
+    } else if (saw_crop && offset_seconds_known) {
+        const double position = offset_seconds / *source.dt_seconds;
+        const double nearest = std::round(position);
+        const double tolerance = 8.0 * std::numeric_limits<double>::epsilon() * std::max(1.0, position);
+        if (nearest >= 0.0 && nearest < static_cast<double>(source.samples.size()) &&
+            std::abs(position - nearest) <= tolerance)
+            processed.sample_offset = static_cast<std::size_t>(nearest);
     }
     if (saw_resample)
         processed.resample_end_shift_seconds = resample_shift;
@@ -340,9 +367,11 @@ FileProcessingResult process_file(const FileData& data, const ProcessingRequest&
         checked.push_back(channel);
     }
 
-    result.channels = request.channels;
+    std::sort(checked.begin(), checked.end());
+    result.channels = std::move(checked);
     std::vector<ProcessingTrace> traces;
-    for (const std::size_t channel : request.channels) {
+    traces.reserve(result.channels.size());
+    for (const std::size_t channel : result.channels) {
         if (request.stop && request.stop()) {
             result.state = ProcessingState::Cancelled;
             result.diagnostics.push_back(make_diagnostic(
@@ -366,14 +395,21 @@ FileProcessingResult process_file(const FileData& data, const ProcessingRequest&
         traces.push_back(std::move(*single.trace));
     }
 
-    FileData processed;
-    processed.source_format = data.source_format;
-    processed.attributes = data.attributes;
-    processed.traces.reserve(traces.size());
-    for (const ProcessingTrace& trace : traces)
-        processed.traces.push_back(trace.trace);
+    if (request.include_file_data) {
+        result.data.emplace();
+        result.data->source_format = data.source_format;
+        result.data->attributes = data.attributes;
+        result.data->traces.reserve(traces.size());
+        for (const ProcessingTrace& trace : traces)
+            result.data->traces.push_back(trace.trace);
+    }
+    if (request.stop && request.stop()) {
+        result.state = ProcessingState::Cancelled;
+        result.data.reset();
+        result.diagnostics.push_back(make_diagnostic(Severity::Warning, "processing was cancelled", 0));
+        return result;
+    }
     result.traces = std::move(traces);
-    result.data = std::move(processed);
     result.state = ProcessingState::Succeeded;
     return result;
 }

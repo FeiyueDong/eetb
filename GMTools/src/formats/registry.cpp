@@ -271,8 +271,15 @@ WriteResult write(const Trace& trace, const WriteOptions& options) {
     }
     if (has_errors(result.diagnostics))
         return result;
+    const auto encode = [&](const Trace& effective) {
+        auto encoded = entry->writer(effective, options);
+        if (!has_errors(encoded.diagnostics) && !encoded.waveform)
+            encoded.waveform = WaveformEncoding{effective.samples.size(), effective.dt_seconds,
+                                                effective.quantity, effective.unit};
+        return encoded;
+    };
     if (!output_unit)
-        return entry->writer(trace, options);
+        return encode(trace);
     const auto factor = unit_factor(trace.unit, *output_unit);
     if (!factor || trace.quantity != quantity_for(*output_unit))
         detail::error(result.diagnostics, "writer",
@@ -280,7 +287,7 @@ WriteResult write(const Trace& trace, const WriteOptions& options) {
     if (has_errors(result.diagnostics))
         return result;
     if (*output_unit == trace.unit)
-        return entry->writer(trace, options);
+        return encode(trace);
 
     Trace converted = trace;
     if (options.text_header == TextHeader::Metadata)
@@ -296,7 +303,7 @@ WriteResult write(const Trace& trace, const WriteOptions& options) {
         }
         converted.samples[i] = sample;
     }
-    result = entry->writer(converted, options);
+    result = encode(converted);
     if (!has_errors(result.diagnostics))
         detail::warn(result.diagnostics, "writer", "converted " + std::string{name(trace.unit)} +
                      " to " + std::string{name(converted.unit)});

@@ -6,7 +6,7 @@
 #include "gmtools/analysis.hpp"
 #include "background_task.hpp"
 #include "core/detail.hpp"
-#include "export_options.hpp"
+#include "ui_helpers.hpp"
 
 #include <QBuffer>
 #include <QCloseEvent>
@@ -68,20 +68,6 @@ QString number(double value, int decimals = 6) {
     return QString::number(value, 'g', decimals);
 }
 
-std::optional<double> parse_pair_number(const QString& text, bool& by_time) {
-    const QString trimmed = text.trimmed();
-    if (trimmed.isEmpty())
-        return std::nullopt;
-    bool ok = false;
-    const double value = trimmed.toDouble(&ok);
-    if (!ok)
-        return std::nullopt;
-    by_time = trimmed.contains(QLatin1Char('.')) || trimmed.contains(QLatin1Char('e')) || trimmed.contains(QLatin1Char('E'));
-    return value;
-}
-
-// The crop dialog exposes an explicit mode: a time range in seconds or a
-// 1-based inclusive sample range. The mode is never guessed from the text.
 bool edit_crop(QWidget* parent, CropOptions& options, bool allow_empty) {
     QDialog dialog(parent);
     dialog.setWindowTitle(ProcessingDialog::tr("Crop time history"));
@@ -331,7 +317,11 @@ bool edit_detrend(QWidget* parent, DetrendOptions& options) {
 }  // namespace
 
 ProcessingDialog::ProcessingDialog(FileData data, std::filesystem::path source, std::size_t channel, QWidget* parent)
-    : QDialog(parent), data_(std::make_shared<FileData>(std::move(data))), source_(std::move(source)),
+    : ProcessingDialog(std::make_shared<FileData>(std::move(data)), std::move(source), channel, parent) {}
+
+ProcessingDialog::ProcessingDialog(std::shared_ptr<const FileData> data, std::filesystem::path source,
+                                   std::size_t channel, QWidget* parent)
+    : QDialog(parent), data_(std::move(data)), source_(std::move(source)),
       channel_(channel < 1 || channel > data_->traces.size() ? 1 : channel) {
     setWindowTitle(tr("Signal processing · %1").arg(QString::fromStdString(path_to_utf8(source_.filename()))));
     resize(1180, 800);
@@ -345,6 +335,10 @@ ProcessingDialog::ProcessingDialog(FileData data, std::filesystem::path source, 
 const Trace* ProcessingDialog::current_trace() const { return trace_at(*data_, channel_); }
 
 void ProcessingDialog::set_operations(std::vector<ProcessingOperation> operations) {
+    if (busy_ || closing_)
+        return;
+    recipe_name_ = "custom";
+    loaded_recipe_path_.reset();
     operations_ = std::move(operations);
     refresh_step_list();
     invalidate_result();
@@ -369,7 +363,9 @@ void ProcessingDialog::build_layout() {
     header->addWidget(channel_box_);
     root->addLayout(header);
 
-    auto* selection_row = new QHBoxLayout();
+    selection_controls_ = new QWidget(this);
+    auto* selection_row = new QHBoxLayout(selection_controls_);
+    selection_row->setContentsMargins(0, 0, 0, 0);
     selection_row->addWidget(new QLabel(tr("Channels to process"), this));
     selection_ = new QListWidget(this);
     selection_->setSelectionMode(QAbstractItemView::NoSelection);
@@ -382,7 +378,7 @@ void ProcessingDialog::build_layout() {
     selection_buttons->addWidget(no_channels);
     selection_buttons->addStretch(1);
     selection_row->addLayout(selection_buttons);
-    root->addLayout(selection_row);
+    root->addWidget(selection_controls_);
 
     auto* file_line = new QLabel(tr("Source file: %1").arg(QString::fromStdString(path_to_utf8(source_))), this);
     file_line->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -393,7 +389,9 @@ void ProcessingDialog::build_layout() {
     body->setSpacing(12);
     root->addLayout(body, 1);
 
-    auto* left = new QVBoxLayout();
+    recipe_controls_ = new QWidget(this);
+    auto* left = new QVBoxLayout(recipe_controls_);
+    left->setContentsMargins(0, 0, 0, 0);
     left->setSpacing(6);
     left->addWidget(new QLabel(tr("Steps"), this));
     steps_ = new QListWidget(this);
@@ -495,7 +493,7 @@ void ProcessingDialog::build_layout() {
     recipe_row->addWidget(save);
     recipe_row->addStretch(1);
     left->addLayout(recipe_row);
-    body->addLayout(left);
+    body->addWidget(recipe_controls_);
 
     auto* right = new QVBoxLayout();
     tabs_ = new QTabWidget(this);
@@ -522,6 +520,7 @@ void ProcessingDialog::build_layout() {
     spectrum_kind_->addItem(tr("One-sided amplitude"), static_cast<int>(SpectrumKind::Amplitude));
     spectrum_kind_->addItem(tr("Fourier amplitude (FAS)"), static_cast<int>(SpectrumKind::Fas));
     spectrum_kind_->addItem(tr("Power spectral density (Welch)"), static_cast<int>(SpectrumKind::Psd));
+    spectrum_kind_->setCurrentIndex(spectrum_kind_->findData(static_cast<int>(SpectrumKind::Amplitude)));
     spectrum_controls->addWidget(spectrum_kind_);
     auto* log_frequency = new QCheckBox(tr("Log frequency"), spectrum_page);
     auto* log_value = new QCheckBox(tr("Log value"), spectrum_page);
@@ -577,9 +576,11 @@ void ProcessingDialog::build_layout() {
         channel_ = static_cast<std::size_t>(index) + 1;
         // The result belongs to the selected processing channels, not to the
         // viewed one, so switching the view never discards it.
-        refresh_processed_view();
         reset_spectrum_cache();
         refresh_time_plot();
+        refresh_spectrum_plots();
+        if (tabs_->currentWidget() == spectrum_page_)
+            ensure_spectra();
         refresh_summary();
         update_actions();
     });
@@ -589,8 +590,6 @@ void ProcessingDialog::build_layout() {
             if (selection_->item(row)->checkState() == Qt::Checked)
                 selected_channels_.push_back(static_cast<std::size_t>(row) + 1);
         invalidate_result();
-        refresh_selection_list();
-        update_actions();
     };
     connect(selection_, &QListWidget::itemChanged, this, [this, reload_selection](QListWidgetItem*) {
         reload_selection();
@@ -630,6 +629,7 @@ void ProcessingDialog::build_layout() {
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
         if (tabs_->currentWidget() == spectrum_page_)
             ensure_spectra();
+        update_actions();
     });
     connect(log_frequency, &QCheckBox::toggled, this, [this, log_frequency](bool checked) {
         bool applied = spectrum_plot_->set_log_x(checked);
@@ -672,18 +672,11 @@ void ProcessingDialog::refresh_selection_list() {
     }
 }
 
-void ProcessingDialog::refresh_processed_view() {
-    result_.reset();
-    if (batch_result_ && batch_result_->state == ProcessingState::Succeeded) {
-        for (const ProcessingTrace& trace : batch_result_->traces) {
-            if (trace.source_channel != channel_)
-                continue;
-            result_ = ProcessingResult{batch_result_->state, trace, batch_result_->diagnostics};
-            break;
-        }
-    } else if (batch_result_) {
-        result_ = ProcessingResult{batch_result_->state, std::nullopt, batch_result_->diagnostics};
-    }
+const ProcessingTrace* ProcessingDialog::viewed_result() const {
+    if (!batch_result_ || batch_result_->state != ProcessingState::Succeeded)
+        return nullptr;
+    const auto found = std::ranges::find(batch_result_->traces, channel_, &ProcessingTrace::source_channel);
+    return found == batch_result_->traces.end() ? nullptr : &*found;
 }
 
 void ProcessingDialog::refresh_step_list() {
@@ -695,7 +688,7 @@ void ProcessingDialog::refresh_step_list() {
             text += tr(" (runs last)");
         steps_->addItem(text);
     }
-    if (selected && *selected < steps_->count())
+    if (selected && *selected < static_cast<std::size_t>(steps_->count()))
         steps_->setCurrentRow(static_cast<int>(*selected));
     update_actions();
 }
@@ -802,6 +795,8 @@ void ProcessingDialog::load_recipe() {
         return;
     }
     operations_ = loaded.recipe.operations;
+    recipe_name_ = loaded.recipe.name;
+    loaded_recipe_path_ = path_from_utf8(file.toUtf8());
     refresh_step_list();
     invalidate_result();
     status_->setText(tr("Loaded %1 step(s) from %2.").arg(operations_.size()).arg(QFileInfo(file).fileName()));
@@ -827,7 +822,12 @@ void ProcessingDialog::save_recipe() {
     if (recipe.name.empty())
         recipe.name = "processing";
     recipe.operations = operations_;
-    const Diagnostics diagnostics = save_processing_recipe(path_from_utf8(file.toUtf8()), recipe, exists, source_);
+    const auto target = path_from_utf8(file.toUtf8());
+    if (loaded_recipe_path_ && detail::same_location(target, *loaded_recipe_path_)) {
+        QMessageBox::warning(this, tr("Cannot save recipe"), tr("Choose a different path from the loaded recipe."));
+        return;
+    }
+    const Diagnostics diagnostics = save_processing_recipe(target, recipe, exists, source_);
     if (has_errors(diagnostics)) {
         QStringList lines;
         for (const Diagnostic& diagnostic : diagnostics)
@@ -840,16 +840,20 @@ void ProcessingDialog::save_recipe() {
 
 namespace {
 
-CurveSeries make_curve(const Trace& trace, const QString& label, std::optional<double> offset) {
+CurveSeries make_curve(const Trace& trace, const QString& label, double time_offset = 0.0,
+                       std::size_t sample_offset = 0, double factor = 1.0) {
     CurveSeries curve;
     curve.label = label;
     const bool timed = trace.dt_seconds && *trace.dt_seconds > 0.0;
     const double dt = timed ? *trace.dt_seconds : 1.0;
-    const double base = offset.value_or(0.0);
     curve.x.resize(trace.samples.size());
     for (std::size_t index = 0; index < trace.samples.size(); ++index)
-        curve.x[index] = timed ? base + static_cast<double>(index) * dt : static_cast<double>(index + 1);
+        curve.x[index] = timed ? time_offset + static_cast<double>(index) * dt
+                               : static_cast<double>(index + 1 + sample_offset);
     curve.y = trace.samples;
+    if (factor != 1.0)
+        for (auto& sample : curve.y)
+            sample *= factor;
     return curve;
 }
 
@@ -858,15 +862,10 @@ QString trace_unit_label(const Trace& trace) {
         .arg(QString::fromUtf8(name(trace.quantity).data()), QString::fromUtf8(name(trace.unit).data()));
 }
 
-bool same_dimension(const Trace& first, const Trace& second) {
-    if (first.quantity != second.quantity || first.unit != second.unit)
-        return false;
-    const bool first_timed = first.dt_seconds && *first.dt_seconds > 0.0;
-    const bool second_timed = second.dt_seconds && *second.dt_seconds > 0.0;
-    if (first_timed != second_timed)
-        return false;
-    return !first_timed || std::abs(*first.dt_seconds - *second.dt_seconds) <=
-                               1e-9 * std::max(std::abs(*first.dt_seconds), std::abs(*second.dt_seconds));
+std::optional<double> comparison_factor(const Trace& original, const Trace& processed) {
+    if (original.quantity != processed.quantity)
+        return std::nullopt;
+    return original.unit == processed.unit ? std::optional{1.0} : unit_factor(processed.unit, original.unit);
 }
 
 }  // namespace
@@ -877,19 +876,15 @@ void ProcessingDialog::refresh_time_plot() {
         return;
     const bool timed = trace->dt_seconds && *trace->dt_seconds > 0.0;
     const double dt = timed ? *trace->dt_seconds : 1.0;
-    const bool processed_ready =
-        result_ && result_->state == ProcessingState::Succeeded && result_->trace.has_value();
-
-    CurveSeries original = make_curve(*trace, tr("Original"), std::nullopt);
+    const auto* result = viewed_result();
+    const auto factor = result ? comparison_factor(*trace, result->trace) : std::nullopt;
+    CurveSeries original = make_curve(*trace, tr("Original"));
     std::optional<CurveSeries> processed;
-    if (processed_ready)
-        processed = make_curve(result_->trace->trace, tr("Processed"),
-                               result_->trace->elapsed_offset_seconds);
+    if (result)
+        processed = make_curve(result->trace, tr("Processed"), result->elapsed_offset_seconds.value_or(0.0),
+                               result->sample_offset.value_or(0), factor.value_or(1.0));
 
-    // A processed channel with another quantity (for example an integrated
-    // velocity) is not comparable on one ordinate, so each curve gets its own
-    // plot with its own axis and unit instead of a shared but misleading scale.
-    const bool shared = processed_ready && same_dimension(*trace, result_->trace->trace);
+    const bool shared = factor.has_value();
     if (shared) {
         std::vector<CurveSeries> series;
         series.push_back(std::move(original));
@@ -907,8 +902,8 @@ void ProcessingDialog::refresh_time_plot() {
     time_plot_->set_minimum_spans(timed ? 5.0 * dt : 5.0, 0.0);
     time_plot_->set_series({std::move(original)});
     time_plot_->reset_view();
-    if (processed_ready) {
-        const Trace& processed_trace = result_->trace->trace;
+    if (result) {
+        const Trace& processed_trace = result->trace;
         const bool processed_timed = processed_trace.dt_seconds && *processed_trace.dt_seconds > 0.0;
         time_plot_second_->set_axis_titles(processed_timed ? tr("Time (s)") : tr("Sample index"),
                                            trace_unit_label(processed_trace));
@@ -922,189 +917,141 @@ void ProcessingDialog::refresh_time_plot() {
     }
 }
 
-QString ProcessingDialog::spectrum_signature() const {
-    const auto kind = static_cast<SpectrumKind>(spectrum_kind_->currentData().toInt());
-    return QStringLiteral("%1|%2|%3").arg(static_cast<int>(kind)).arg(channel_).arg(processed_revision_);
-}
-
-void ProcessingDialog::reset_spectrum_cache() {
-    if (spectrum_stop_)
+void ProcessingDialog::reset_spectrum_cache(bool keep_original) {
+    if (spectrum_stop_) {
         spectrum_stop_->store(true);
-    spectrum_original_.reset();
+        spectrum_stop_.reset();
+    }
+    ++spectrum_generation_;
+    if (!keep_original)
+        spectrum_original_.reset();
     spectrum_processed_.reset();
-    spectrum_key_.clear();
-    spectrum_busy_ = false;
 }
 
 void ProcessingDialog::ensure_spectra() {
-    if (busy_ || closing_ || spectrum_busy_)
+    if (busy_ || closing_ || spectrum_stop_ || tabs_->currentWidget() != spectrum_page_)
         return;
     const Trace* trace = current_trace();
-    if (trace == nullptr)
+    if (!trace)
         return;
-    if (!trace->dt_seconds || !(*trace->dt_seconds > 0.0)) {
-        refresh_spectrum_plots();
+    const auto* processed = viewed_result();
+    if (spectrum_original_ && (!processed || spectrum_processed_))
         return;
-    }
-    const QString key = spectrum_signature();
-    const bool processed_ready =
-        result_ && result_->state == ProcessingState::Succeeded && result_->trace.has_value();
-    const bool need_original = !spectrum_original_.has_value();
-    const bool need_processed = processed_ready && !spectrum_processed_.has_value();
-    if (key == spectrum_key_ && !need_original && !need_processed) {
-        refresh_spectrum_plots();
-        return;
-    }
-    spectrum_key_ = key;
-    start_spectrum_computation();
-}
 
-void ProcessingDialog::start_spectrum_computation() {
-    const Trace* trace = current_trace();
-    if (trace == nullptr)
-        return;
     SpectrumOptions options;
     options.kind = static_cast<SpectrumKind>(spectrum_kind_->currentData().toInt());
     options.welch = options.kind == SpectrumKind::Psd;
     options.window = options.welch ? WindowType::Hann : WindowType::Rectangular;
     options.remove_mean = options.welch;
+    std::shared_ptr<const Trace> original;
+    std::shared_ptr<const Trace> derived;
+    if (!spectrum_original_)
+        original = {data_, trace};
+    if (processed && !spectrum_processed_)
+        derived = {batch_result_, &processed->trace};
 
-    const Trace original = *trace;
-    std::optional<Trace> processed;
-    if (result_ && result_->state == ProcessingState::Succeeded && result_->trace)
-        processed = result_->trace->trace;
-
-    auto stop = std::make_shared<std::atomic<bool>>(false);
+    const auto stop = std::make_shared<std::atomic<bool>>(false);
     spectrum_stop_ = stop;
-    spectrum_busy_ = true;
-    const QString key = spectrum_signature();
+    options.stop = [stop] { return stop->load(); };
+    const unsigned generation = ++spectrum_generation_;
     status_->setText(tr("Computing the spectra…"));
-    cancel_button_->setEnabled(true);
     update_actions();
+    refresh_spectrum_plots();
 
-    struct Pair {
-        std::optional<Spectrum> original;
-        std::optional<Spectrum> processed;
-        bool cancelled{};
+    struct PreviewPair {
+        std::optional<SpectrumPreview> original;
+        std::optional<SpectrumPreview> processed;
     };
-    run_background(
-        this,
-        [original, processed, options, stop, key]() {
-            Pair pair;
-            const auto compute = [&](const Trace& trace) -> std::optional<Spectrum> {
-                if (!trace.dt_seconds || !(*trace.dt_seconds > 0.0))
-                    return std::nullopt;
-                SpectrumOptions side = options;
-                side.stop = [flag = stop]() { return flag->load(); };
-                Diagnostics diagnostics;
-                Spectrum spectrum = calculate_spectrum(trace, side, diagnostics);
-                if (!spectrum.available)
-                    return std::nullopt;
-                return spectrum;
-            };
-            pair.original = compute(original);
-            if (processed && !stop->load())
-                pair.processed = compute(*processed);
-            pair.cancelled = stop->load();
-            (void)key;
-            return pair;
-        },
-        [this, key](const TaskResult<Pair>& task) {
-            if (key != spectrum_key_)
-                return;
-            spectrum_busy_ = false;
-            if (!task.error.isEmpty()) {
-                spectrum_original_.reset();
-                spectrum_processed_.reset();
-                status_->setText(tr("The spectra could not be computed."));
-                refresh_spectrum_plots();
-                update_actions();
-                return;
-            }
-            const Pair& pair = *task.value;
-            if (pair.cancelled) {
-                spectrum_original_.reset();
-                spectrum_processed_.reset();
-                status_->setText(tr("Spectrum computation cancelled."));
-            } else {
-                spectrum_original_ = pair.original;
-                spectrum_processed_ = pair.processed;
+    run_background(this, [original, derived, options, stop] {
+        PreviewPair pair;
+        const auto compute = [&](const std::shared_ptr<const Trace>& input) -> std::optional<SpectrumPreview> {
+            if (!input || stop->load())
+                return std::nullopt;
+            SpectrumPreview preview;
+            preview.spectrum = calculate_spectrum(*input, options, preview.diagnostics);
+            return preview;
+        };
+        pair.original = compute(original);
+        pair.processed = compute(derived);
+        return pair;
+    }, [this, generation, stop](TaskResult<PreviewPair> task) {
+        if (generation != spectrum_generation_)
+            return;
+        spectrum_stop_.reset();
+        if (finish_closing())
+            return;
+        if (stop->load()) {
+            status_->setText(tr("Spectrum computation cancelled."));
+        } else if (!task.value) {
+            status_->setText(tr("The spectra could not be computed."));
+        } else {
+            if (task.value->original)
+                spectrum_original_ = std::move(task.value->original);
+            if (task.value->processed)
+                spectrum_processed_ = std::move(task.value->processed);
+            if (spectrum_original_ && spectrum_original_->spectrum.available &&
+                (!viewed_result() || (spectrum_processed_ && spectrum_processed_->spectrum.available)))
                 status_->setText(tr("Spectra ready."));
-            }
-            refresh_spectrum_plots();
-            update_actions();
-            if (closing_ && !busy_) {
-                closing_ = false;
-                QDialog::reject();
-            }
-        });
+            else
+                status_->setText(tr("Some spectra could not be computed."));
+        }
+        refresh_spectrum_plots();
+        refresh_summary();
+        update_actions();
+    });
 }
 
 void ProcessingDialog::refresh_spectrum_plots() {
-    const Trace* trace = current_trace();
-    if (trace == nullptr)
+    const auto* trace = current_trace();
+    if (!trace)
         return;
-    if (!trace->dt_seconds || !(*trace->dt_seconds > 0.0)) {
-        spectrum_plot_->set_empty_text(tr("A spectrum needs a known sampling interval."));
-        spectrum_plot_->set_series({});
-        spectrum_plot_->show();
-        spectrum_plot_second_->hide();
-        return;
-    }
-    if (!spectrum_original_ && !spectrum_busy_) {
-        spectrum_plot_->set_empty_text(tr("Open this page to compute the original and processed spectra."));
-        spectrum_plot_->set_series({});
-        spectrum_plot_->show();
-        spectrum_plot_second_->hide();
-        return;
-    }
-    if (!spectrum_original_ && spectrum_busy_) {
-        spectrum_plot_->set_empty_text(tr("Computing the spectra…"));
-        spectrum_plot_->set_series({});
-        spectrum_plot_->show();
-        spectrum_plot_second_->hide();
-        return;
-    }
-
-    const bool comparable = spectrum_original_ && spectrum_processed_ &&
-                            spectrum_original_->unit_text == spectrum_processed_->unit_text;
-    std::vector<CurveSeries> merged;
-    if (spectrum_original_) {
-        CurveSeries curve;
-        curve.label = tr("Original");
-        curve.x = spectrum_original_->frequency_hz;
-        curve.y = spectrum_original_->value;
-        merged.push_back(std::move(curve));
-    }
-    if (comparable) {
-        CurveSeries curve;
-        curve.label = tr("Processed");
-        curve.x = spectrum_processed_->frequency_hz;
-        curve.y = spectrum_processed_->value;
-        merged.push_back(std::move(curve));
-    }
-
-    const auto title = [](const Spectrum& spectrum) {
-        return QString::fromStdString(spectrum.unit_text);
+    const auto* processed = viewed_result();
+    const auto spectrum_of = [](const std::optional<SpectrumPreview>& side) -> const Spectrum* {
+        return side && side->spectrum.available ? &side->spectrum : nullptr;
     };
-    const auto minimum = [](const Spectrum& spectrum) {
-        return spectrum.frequency_resolution_hz ? 5.0 * *spectrum.frequency_resolution_hz : 0.0;
+    const auto* original = spectrum_of(spectrum_original_);
+    const auto* derived = spectrum_of(spectrum_processed_);
+    const auto factor = original && derived && processed ? comparison_factor(*trace, processed->trace) : std::nullopt;
+    const auto curve = [](const Spectrum& spectrum, const QString& label, double scale = 1.0) {
+        CurveSeries series;
+        series.label = label;
+        series.x = spectrum.frequency_hz;
+        series.y = spectrum.value;
+        if (scale != 1.0)
+            for (auto& point : series.y)
+                point *= scale;
+        return series;
     };
-    spectrum_plot_->set_axis_titles(tr("Frequency (Hz)"), title(*spectrum_original_));
-    spectrum_plot_->set_minimum_spans(minimum(*spectrum_original_), 0.0);
-    spectrum_plot_->set_series(std::move(merged));
-    spectrum_plot_->reset_view();
-    spectrum_plot_->show();
+    const auto update = [this](AnalysisPlot* plot, const Spectrum* spectrum, std::vector<CurveSeries> series,
+                               const std::optional<SpectrumPreview>& preview, const QString& label) {
+        if (spectrum) {
+            plot->set_axis_titles(tr("Frequency (Hz)"), QString::fromStdString(spectrum->unit_text));
+            plot->set_minimum_spans(5.0 * spectrum->frequency_resolution_hz.value_or(0.0), 0.0);
+        } else if (preview && !preview->diagnostics.empty()) {
+            plot->set_empty_text(tr("%1 spectrum unavailable. %2")
+                                     .arg(label, diagnostic_text(preview->diagnostics)));
+        } else if (spectrum_stop_) {
+            plot->set_empty_text(tr("Computing the spectra…"));
+        } else {
+            plot->set_empty_text(tr("Open this page to compute the original and processed spectra."));
+        }
+        plot->set_series(std::move(series));
+        plot->reset_view();
+    };
 
-    if (spectrum_processed_ && !comparable) {
-        CurveSeries curve;
-        curve.label = tr("Processed");
-        curve.x = spectrum_processed_->frequency_hz;
-        curve.y = spectrum_processed_->value;
-        spectrum_plot_second_->set_axis_titles(tr("Frequency (Hz)"), title(*spectrum_processed_));
-        spectrum_plot_second_->set_minimum_spans(minimum(*spectrum_processed_), 0.0);
-        spectrum_plot_second_->set_series({std::move(curve)});
-        spectrum_plot_second_->reset_view();
+    std::vector<CurveSeries> series;
+    if (original)
+        series.push_back(curve(*original, tr("Original")));
+    if (factor) {
+        const double scale = derived->kind == SpectrumKind::Psd ? *factor * *factor : *factor;
+        series.push_back(curve(*derived, tr("Processed"), scale));
+    }
+    update(spectrum_plot_, original, std::move(series), spectrum_original_, tr("Original"));
+    if (processed && !factor) {
+        std::vector<CurveSeries> derived_series;
+        if (derived)
+            derived_series.push_back(curve(*derived, tr("Processed")));
+        update(spectrum_plot_second_, derived, std::move(derived_series), spectrum_processed_, tr("Processed"));
         spectrum_plot_second_->show();
     } else {
         spectrum_plot_second_->hide();
@@ -1128,243 +1075,123 @@ void ProcessingDialog::refresh_summary() {
                                     : (trace->relative_start_seconds ? tr("%1 s after the record origin").arg(number(*trace->relative_start_seconds, 6))
                                                                      : tr("unknown"));
     lines << tr("First sample: %1").arg(source_text);
-    if (result_ && result_->trace) {
-        const Trace& processed = result_->trace->trace;
+    if (const auto* result = viewed_result()) {
+        const Trace& processed = result->trace;
         lines << tr("Processed samples: %1").arg(processed.samples.size());
         lines << tr("Processed interval: %1 s")
                      .arg(processed.dt_seconds ? number(*processed.dt_seconds, 6) : tr("unknown"));
         lines << tr("Processed quantity: %1 (%2)")
                      .arg(QString::fromUtf8(name(processed.quantity).data()), QString::fromUtf8(name(processed.unit).data()));
-        if (result_->trace->elapsed_offset_seconds)
-            lines << tr("Elapsed offset: %1 s").arg(number(*result_->trace->elapsed_offset_seconds, 6));
-        if (result_->trace->resample_end_shift_seconds)
+        if (result->elapsed_offset_seconds)
+            lines << tr("Elapsed offset: %1 s").arg(number(*result->elapsed_offset_seconds, 6));
+        if (result->resample_end_shift_seconds)
             lines << tr("End time shift after resampling: %1 s")
-                         .arg(number(*result_->trace->resample_end_shift_seconds, 9));
-        lines << tr("Steps executed: %1").arg(result_->trace->steps.size());
+                         .arg(number(*result->resample_end_shift_seconds, 9));
+        lines << tr("Steps executed: %1").arg(result->steps.size());
     } else {
         lines << tr("No processed result yet.");
     }
     summary_label_->setText(lines.join(QLatin1Char('\n')));
 
     QStringList details;
-    for (const Diagnostic& diagnostic : result_ ? result_->diagnostics : Diagnostics{})
-        details << QString::fromStdString(describe(diagnostic));
+    if (batch_result_)
+        for (const Diagnostic& diagnostic : batch_result_->diagnostics)
+            details << QString::fromStdString(describe(diagnostic));
+    for (const auto* preview : {&spectrum_original_, &spectrum_processed_})
+        if (*preview)
+            for (const auto& diagnostic : (*preview)->diagnostics)
+                details << QString::fromStdString(describe(diagnostic));
     diagnostics_->setPlainText(details.join(QLatin1Char('\n')));
 }
 
 void ProcessingDialog::invalidate_result() {
-    if (busy_)
+    if (busy_ || closing_)
         return;
-    if (result_) {
-        result_.reset();
-        ++processed_revision_;
-        reset_spectrum_cache();
+    if (batch_result_) {
+        batch_result_.reset();
+        reset_spectrum_cache(true);
         status_->setText(tr("Steps changed; run the processing again."));
+        refresh_time_plot();
+        refresh_spectrum_plots();
+        if (tabs_->currentWidget() == spectrum_page_)
+            ensure_spectra();
+        refresh_summary();
     }
-    refresh_time_plot();
-    refresh_spectrum_plots();
-    refresh_summary();
     update_actions();
 }
 
 void ProcessingDialog::start_processing() {
-    if (busy_ || operations_.empty())
+    if (busy_ || closing_ || operations_.empty() || selected_channels_.empty())
         return;
-    const Trace* trace = current_trace();
-    if (trace == nullptr)
-        return;
-    if (selected_channels_.empty()) {
-        status_->setText(tr("Select at least one channel to process."));
-        return;
-    }
+    batch_result_.reset();
+    reset_spectrum_cache(true);
+    refresh_time_plot();
+    refresh_spectrum_plots();
+    refresh_summary();
+
     ProcessingRequest request;
-    request.recipe.name = "custom";
-    request.recipe.operations = operations_;
+    request.recipe = {recipe_name_, operations_};
     request.channels = selected_channels_;
-    stop_ = std::make_shared<std::atomic<bool>>(false);
-    request.stop = [flag = stop_]() { return flag->load(); };
-    const unsigned generation = ++generation_;
-    const std::shared_ptr<const FileData> data = data_;
+    request.include_file_data = false;
+    const auto stop = std::make_shared<std::atomic<bool>>(false);
+    stop_ = stop;
+    request.stop = [stop] { return stop->load(); };
     set_busy(true);
     status_->setText(tr("Processing %1 channel(s)…").arg(selected_channels_.size()));
-    run_background(
-        this,
-        [data, request]() { return process_file(*data, request); },
-        [this, generation](const TaskResult<FileProcessingResult>& task) {
-            if (generation != generation_)
-                return;
-            set_busy(false);
-            if (!task.error.isEmpty()) {
-                status_->setText(tr("Processing failed."));
-                QMessageBox::warning(this, tr("Processing failed"), task.error);
-                return;
-            }
-            const FileProcessingResult& result = *task.value;
-            batch_result_ = result;
-            if (result.state != ProcessingState::Succeeded || result.traces.empty()) {
-                result_ = ProcessingResult{result.state, std::nullopt, result.diagnostics};
-                QStringList lines;
-                for (const Diagnostic& diagnostic : result.diagnostics)
-                    lines << QString::fromStdString(describe(diagnostic));
-                status_->setText(tr("Processing did not produce a channel."));
-                diagnostics_->setPlainText(lines.join(QLatin1Char('\n')));
-                refresh_summary();
-                update_actions();
-                return;
-            }
-            refresh_processed_view();
-            ++processed_revision_;
-            reset_spectrum_cache();
-            if (result_->trace) {
-                status_->setText(tr("Processed %1 channel(s); the viewed channel has %2 samples in %3 step(s).")
-                                     .arg(result.traces.size())
-                                     .arg(result_->trace->trace.samples.size())
-                                     .arg(result_->trace->steps.size()));
+    run_background(this, [data = data_, request] { return process_file(*data, request); },
+                   [this, recipe = request.recipe, stop](const TaskResult<FileProcessingResult>& task) {
+        stop_.reset();
+        set_busy(false);
+        if (finish_closing())
+            return;
+        if (stop->load() || (task.value && task.value->state == ProcessingState::Cancelled)) {
+            status_->setText(tr("Processing cancelled."));
+        } else if (!task.value) {
+            status_->setText(tr("Processing failed."));
+            QMessageBox::warning(this, tr("Processing failed"), task.error);
+            return;
+        } else {
+            batch_result_ = task.value;
+            executed_recipe_ = recipe;
+            if (batch_result_->state == ProcessingState::Succeeded) {
+                if (const auto* result = viewed_result()) {
+                    status_->setText(tr("Processed %1 channel(s); the viewed channel has %2 samples in %3 step(s).")
+                                         .arg(batch_result_->traces.size())
+                                         .arg(result->trace.samples.size()).arg(result->steps.size()));
+                } else {
+                    status_->setText(tr("Processed %1 channel(s); the viewed channel is not part of the result.")
+                                         .arg(batch_result_->traces.size()));
+                }
             } else {
-                status_->setText(tr("Processed %1 channel(s); the viewed channel is not part of the result.")
-                                     .arg(result.traces.size()));
+                status_->setText(tr("Processing did not produce a channel."));
             }
-            if (closing_) {
-                closing_ = false;
-                QDialog::reject();
-                return;
-            }
-            refresh_time_plot();
-            reset_spectrum_cache();
-            refresh_spectrum_plots();
-            refresh_summary();
-            update_actions();
-        });
+        }
+        refresh_time_plot();
+        refresh_spectrum_plots();
+        refresh_summary();
+        update_actions();
+        if (batch_result_ && batch_result_->state == ProcessingState::Succeeded)
+            ensure_spectra();
+    });
 }
 
 void ProcessingDialog::cancel_processing() {
-    bool requested = false;
-    if (spectrum_busy_ && spectrum_stop_) {
-        spectrum_stop_->store(true);
-        requested = true;
-    }
-    if (busy_ && stop_) {
-        stop_->store(true);
-        requested = true;
-    }
-    if (!requested)
+    if (!spectrum_stop_ && !stop_)
         return;
-    cancel_button_->setEnabled(false);
+    if (spectrum_stop_)
+        spectrum_stop_->store(true);
+    if (stop_)
+        stop_->store(true);
+    update_actions();
     status_->setText(tr("Cancelling the calculation…"));
 }
 
-void ProcessingDialog::export_processed() {
-    if (!result_ || result_->state != ProcessingState::Succeeded || !result_->trace)
-        return;
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Export processed channel"));
-    auto* layout = new QFormLayout(&dialog);
-    auto* format = new QComboBox(&dialog);
-    WriteOptions writer;
-    for (const FormatInfo& info : formats()) {
-        if (!info.writable)
-            continue;
-        const QString label = tr("%1 · %2").arg(QString::fromUtf8(info.name.data()).toUpper(),
-                                                QString::fromUtf8(info.extension.data()));
-        format->addItem(label, static_cast<int>(info.id));
-    }
-    format->setCurrentIndex(std::max(0, format->findData(static_cast<int>(FormatId::Csv))));
-    writer.format = static_cast<FormatId>(format->currentData().toInt());
-    auto* choose = new QPushButton(tr("Format options…"), &dialog);
-    layout->addRow(tr("Target format"), format);
-    layout->addRow(QString(), choose);
-    auto* channels = new QListWidget(&dialog);
-    channels->setMaximumHeight(120);
-    if (batch_result_) {
-        for (const ProcessingTrace& trace : batch_result_->traces) {
-            auto* item = new QListWidgetItem(
-                tr("%1 — %2 samples, %3")
-                    .arg(channel_text(*data_, trace.source_channel))
-                    .arg(trace.trace.samples.size())
-                    .arg(QString::fromUtf8(name(trace.trace.quantity).data())),
-                channels);
-            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-            item->setCheckState(Qt::Checked);
-        }
-    }
-    layout->addRow(tr("Channels"), channels);
-    auto* path = new QLineEdit(&dialog);
-    path->setText(QString::fromStdString(path_to_utf8(
-        source_.parent_path() / (source_.stem().string() + "_processed.csv"))));
-    auto* browse = new QPushButton(tr("Browse…"), &dialog);
-    auto* path_row = new QHBoxLayout();
-    path_row->addWidget(path, 1);
-    path_row->addWidget(browse);
-    layout->addRow(tr("Output file"), path_row);
-    auto* overwrite = new QCheckBox(tr("Replace an existing output file"), &dialog);
-    layout->addRow(overwrite);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    layout->addRow(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    connect(browse, &QPushButton::clicked, &dialog, [&]() {
-        const QString file = QFileDialog::getSaveFileName(&dialog, tr("Export processed channel"), path->text());
-        if (!file.isEmpty())
-            path->setText(file);
-    });
-    connect(choose, &QPushButton::clicked, &dialog, [&]() { choose_writer_options(writer, &dialog); });
-    connect(format, &QComboBox::currentIndexChanged, &dialog, [&]() {
-        writer = WriteOptions{};
-        writer.format = static_cast<FormatId>(format->currentData().toInt());
-    });
-    if (dialog.exec() != QDialog::Accepted)
-        return;
-    if (path->text().isEmpty())
-        return;
-    std::vector<std::size_t> channels_to_write;
-    for (int row = 0; row < channels->count(); ++row) {
-        if (channels->item(row)->checkState() != Qt::Checked)
-            continue;
-        const std::size_t source_channel = batch_result_->traces[static_cast<std::size_t>(row)].source_channel;
-        channels_to_write.push_back(source_channel);
-    }
-    if (channels_to_write.empty()) {
-        QMessageBox::information(this, tr("Export processed channels"),
-                                 tr("Select at least one channel to export."));
-        return;
-    }
-
-    FileData output;
-    output.source_format = data_->source_format;
-    for (const ProcessingTrace& trace : batch_result_->traces)
-        output.traces.push_back(trace.trace);
-    ExportOptions options;
-    options.channels = channels_to_write;
-    options.writer = writer;
-    options.output = path_from_utf8(path->text().toUtf8());
-    options.overwrite = overwrite->isChecked();
-    if (!options.overwrite && std::filesystem::exists(options.output)) {
-        if (QMessageBox::question(this, tr("Replace file"),
-                                  tr("%1 already exists. Replace it?").arg(path->text())) != QMessageBox::Yes)
-            return;
-        options.overwrite = true;
-    }
-    const ExportResult result = export_file(output, source_, options);
-    QStringList lines;
-    for (const Diagnostic& diagnostic : result.diagnostics)
-        lines << QString::fromStdString(describe(diagnostic));
-    if (result.written.empty()) {
-        status_->setText(tr("The processed channel was not written."));
-        QMessageBox::warning(this, tr("Export failed"), lines.isEmpty() ? tr("No output file was written.") : lines.join(QLatin1Char('\n')));
-        return;
-    }
-    status_->setText(tr("Wrote %1.").arg(QString::fromStdString(path_to_utf8(result.written.front()))));
-    if (!lines.isEmpty())
-        QMessageBox::information(this, tr("Exported with warnings"), lines.join(QLatin1Char('\n')));
-}
-
 void ProcessingDialog::analyze_processed() {
-    if (!result_ || result_->state != ProcessingState::Succeeded || !result_->trace)
+    const auto* result = viewed_result();
+    if (busy_ || closing_ || !result)
         return;
-    FileData data;
-    data.source_format = data_->source_format;
-    data.traces = {result_->trace->trace};
-    auto* dialog = new AnalysisDialog(std::move(data), source_, 1, this);
+    auto input = std::shared_ptr<const Trace>(batch_result_, &result->trace);
+    auto* dialog = new AnalysisDialog(std::move(input), source_, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->show();
 }
@@ -1407,44 +1234,50 @@ void ProcessingDialog::save_image() {
 void ProcessingDialog::set_busy(bool busy) {
     busy_ = busy;
     channel_box_->setEnabled(!busy);
-    steps_->setEnabled(!busy);
+    selection_controls_->setEnabled(!busy);
+    recipe_controls_->setEnabled(!busy);
     tabs_->setEnabled(!busy);
-    process_button_->setEnabled(!busy && !operations_.empty());
-    cancel_button_->setEnabled(busy);
     update_actions();
 }
 
 void ProcessingDialog::update_actions() {
+    const bool editable = !busy_ && !closing_;
     const bool has_selection = selected_step().has_value();
-    edit_button_->setEnabled(!busy_ && has_selection);
-    remove_button_->setEnabled(!busy_ && has_selection);
-    up_button_->setEnabled(!busy_ && has_selection);
-    down_button_->setEnabled(!busy_ && has_selection);
-    process_button_->setEnabled(!busy_ && !operations_.empty());
-    cancel_button_->setEnabled(busy_);
-    const bool ready = !busy_ && result_ && result_->state == ProcessingState::Succeeded && result_->trace;
-    const bool have_result =
-        !busy_ && batch_result_ && batch_result_->state == ProcessingState::Succeeded && !batch_result_->traces.empty();
+    edit_button_->setEnabled(editable && has_selection);
+    remove_button_->setEnabled(editable && has_selection);
+    up_button_->setEnabled(editable && has_selection);
+    down_button_->setEnabled(editable && has_selection);
+    process_button_->setEnabled(editable && !operations_.empty() && !selected_channels_.empty());
+    cancel_button_->setEnabled(!closing_ && ((stop_ && !stop_->load()) || (spectrum_stop_ && !spectrum_stop_->load())));
+    const bool have_result = editable && batch_result_ && batch_result_->state == ProcessingState::Succeeded;
     export_button_->setEnabled(have_result);
-    analyze_button_->setEnabled(ready);
-    image_button_->setEnabled(!busy_);
+    analyze_button_->setEnabled(editable && viewed_result());
+    image_button_->setEnabled(editable && tabs_->currentIndex() < 2);
+}
+
+bool ProcessingDialog::finish_closing() {
+    if (!closing_ || busy_ || spectrum_stop_)
+        return false;
+    closing_ = false;
+    QDialog::reject();
+    return true;
 }
 
 void ProcessingDialog::closeEvent(QCloseEvent* event) {
-    if (busy_ || spectrum_busy_) {
+    if (busy_ || spectrum_stop_) {
         event->ignore();
-        closing_ = true;
-        cancel_processing();
-        status_->setText(tr("Cancelling the calculation before closing…"));
+        reject();
         return;
     }
     QDialog::closeEvent(event);
 }
 
 void ProcessingDialog::reject() {
-    if (busy_ || spectrum_busy_) {
+    if (busy_ || spectrum_stop_) {
         closing_ = true;
         cancel_processing();
+        status_->setText(tr("Waiting for the current operation before closing…"));
+        update_actions();
         return;
     }
     QDialog::reject();

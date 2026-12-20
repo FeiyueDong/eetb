@@ -1,0 +1,87 @@
+// 无窗口界面冒烟测试：只创建 ImGui/ImPlot 上下文并走一遍界面绘制代码，
+// 不创建 GLFW 窗口、不进行渲染或截图，用于捕捉 API 误用和断言。
+#include "app.hpp"
+#include "ui/ui.hpp"
+
+#include <imgui.h>
+#include <implot.h>
+
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <string>
+
+namespace {
+using namespace mdc;
+namespace fs = std::filesystem;
+
+bool run_frames(App &app, int frames, const char *label) {
+    (void)label;
+    ImGui::CreateContext();
+    ImPlot::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1280.0f, 860.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.Fonts->AddFontDefault();
+    io.Fonts->Build();
+    ui::apply_theme(app);
+    for (int frame = 0; frame < frames; ++frame) {
+        ImGui::NewFrame();
+        ui::draw_ui(app);
+        ImGui::Render();
+    }
+    ImPlot::DestroyContext();
+    ImGui::DestroyContext();
+    return true;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    const fs::path project_dir = argc > 1 ? fs::path(argv[1]) : fs::current_path();
+    const auto dat_path = project_dir / "resource" / "data" / "dat" / "SNFEY052026061400.dat";
+    App app;
+    try {
+        // 1) 未打开文件的主界面
+        run_frames(app, 2, "empty");
+
+        // 2) 已打开文件的主界面与三张时程图
+        app.data = read_monitor_file(dat_path);
+        app.export_settings = app.settings.export_defaults;
+        app.recompute_current();
+        app.reset_plot_view();
+        app.status_message = "界面冒烟测试";
+        run_frames(app, 3, "main");
+
+        // 3) 导出弹窗
+        ui::open_export_dialog(app);
+        app.reset_plot_view();
+        run_frames(app, 2, "export");
+        app.export_dialog_open = false;
+
+        // 4) 批量转换弹窗
+        ui::ensure_batch_config(app);
+        app.batch_files = {dat_path};
+        app.batch_marked = {false};
+        app.batch_config.output_directory = (fs::current_path() / "batch-smoke-out").string();
+        app.batch_dialog_open = true;
+        run_frames(app, 2, "batch");
+        app.batch_dialog_open = false;
+
+        // 5) 设置弹窗
+        app.settings_draft = app.settings;
+        app.settings_dialog_open = true;
+        run_frames(app, 2, "settings");
+        app.settings_dialog_open = false;
+
+        // 6) 错误提示弹窗
+        app.open_error("界面冒烟测试错误", "用于验证错误弹窗绘制的示例消息。");
+        run_frames(app, 2, "error");
+
+        std::cout << "UI SMOKE PASS\n";
+    } catch (const std::exception &e) {
+        std::cerr << "UI SMOKE FAIL: " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}

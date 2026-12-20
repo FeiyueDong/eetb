@@ -127,6 +127,7 @@ Diagnostics edit_metadata(Trace& trace, const MetadataEdit& edit) {
             detail::error(ds, "metadata", "invalid relative start");
         if (relative != trace.relative_start_seconds && trace.relative_start_seconds)
             attrs.try_emplace("source.original_relative_start", detail::number(*trace.relative_start_seconds));
+        attrs.erase("processing.derived_relative_start");
         attrs["source.relative_start"] = "user input";
     }
     if (edit.has_identity()) {

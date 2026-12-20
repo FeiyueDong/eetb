@@ -171,6 +171,10 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
         return result;
     }
 
+    if (options.stop && options.stop()) {
+        detail::warn(diagnostics, trace.name, "the spectrum calculation was cancelled");
+        return result;
+    }
     auto window = window_values(options.window, segment_length);
     const double window_sum = sum(window);
     double window_energy = sum_squares(window);
@@ -236,6 +240,10 @@ Spectrum calculate_spectrum(const Trace& trace, const SpectrumOptions& options, 
         scaling = 1.0 / (static_cast<double>(segments) * fs * window_energy);
     }
 
+    if (options.stop && options.stop()) {
+        detail::warn(diagnostics, trace.name, "the spectrum calculation was cancelled");
+        return result;
+    }
     result.window_length = segment_length;
     result.fft_length = fft_length;
     result.remove_mean = remove_mean;

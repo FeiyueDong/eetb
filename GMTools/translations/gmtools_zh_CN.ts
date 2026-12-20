@@ -606,6 +606,11 @@
         <source>Saved %1</source>
         <translation>已保存 %1</translation>
     </message>
+    <message>
+        <location filename="../src/gui/analysis_dialog.cpp" line="103"/>
+        <source>Processed data analysis</source>
+        <translation>处理后数据分析</translation>
+    </message>
 </context>
 <context>
     <name>gmtools::gui::BatchDialog</name>
@@ -2967,6 +2972,78 @@ band-stop: removes frequencies between the limits</source>
         <location filename="../src/gui/processing_dialog.cpp" line="1404"/>
         <source>Image saved to %1.</source>
         <translation>图像已保存到 %1。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="826"/>
+        <source>Choose a different path from the loaded recipe.</source>
+        <translation>请选择与已加载配方不同的路径。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="995"/>
+        <source>Some spectra could not be computed.</source>
+        <translation>部分频谱无法计算。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1030"/>
+        <source>%1 spectrum unavailable. %2</source>
+        <translation>%1频谱不可用。%2</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1147"/>
+        <source>Processing cancelled.</source>
+        <translation>处理已取消。</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_dialog.cpp" line="1278"/>
+        <source>Waiting for the current operation before closing…</source>
+        <translation>正在等待当前操作结束后关闭…</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="73"/>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="132"/>
+        <source>Execution report (optional)</source>
+        <translation>执行报告（可选）</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="74"/>
+        <source>Write a processing history sidecar for each waveform</source>
+        <translation>为每个波形写出处理历史侧车文件</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="76"/>
+        <source>Replace existing output files</source>
+        <translation>覆盖已有输出文件</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="97"/>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="122"/>
+        <source>Output directory</source>
+        <translation>输出目录</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="133"/>
+        <source>JSON (*.json)</source>
+        <translation>JSON 文件 (*.json)</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="168"/>
+        <source>Exporting %1 channel(s)…</source>
+        <translation>正在导出 %1 个通道…</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="182"/>
+        <source>Export incomplete · %1 file(s) written</source>
+        <translation>导出未完成 · 已写出 %1 个文件</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="183"/>
+        <source>Exported %1 file(s)</source>
+        <translation>已导出 %1 个文件</translation>
+    </message>
+    <message>
+        <location filename="../src/gui/processing_export_dialog.cpp" line="186"/>
+        <source>Export results</source>
+        <translation>导出结果</translation>
     </message>
 </context>
 <context>

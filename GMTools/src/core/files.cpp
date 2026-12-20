@@ -52,12 +52,12 @@ std::string safe_component(std::string_view name, std::string_view fallback) {
     return result;
 }
 
-std::vector<std::string> channel_names(const FileData& data) {
+std::vector<std::string> channel_names(std::span<const std::string_view> trace_names) {
     std::vector<std::string> names;
     std::set<std::string> used;
-    for (std::size_t i = 0; i < data.traces.size(); ++i) {
+    for (std::size_t i = 0; i < trace_names.size(); ++i) {
         const auto sequence = numbered_channel(i + 1);
-        const auto label = safe_component(data.traces[i].name, sequence);
+        const auto label = safe_component(trace_names[i], sequence);
         auto candidate = label;
         std::size_t suffix = 1;
         while (!used.insert(detail::lower(candidate)).second) {
@@ -276,6 +276,15 @@ std::vector<std::size_t> select_channels(const FileData& data, const ChannelSele
 
 std::optional<OutputPlan> plan_outputs(const FileData& data, const fs::path& input,
                                        const ExportOptions& options, Diagnostics& diagnostics) {
+    std::vector<std::string_view> trace_names;
+    trace_names.reserve(data.traces.size());
+    for (const auto& trace : data.traces)
+        trace_names.emplace_back(trace.name);
+    return plan_outputs(trace_names, input, options, diagnostics);
+}
+
+std::optional<OutputPlan> plan_outputs(std::span<const std::string_view> trace_names, const fs::path& input,
+                                       const ExportOptions& options, Diagnostics& diagnostics) {
     const auto known = formats();
     const auto target_format =
         std::ranges::find_if(known, [&](const auto& item) { return item.id == options.writer.format; });
@@ -283,19 +292,19 @@ std::optional<OutputPlan> plan_outputs(const FileData& data, const fs::path& inp
         error(diagnostics, "output", "target format is not writable in this build");
         return {};
     }
-    if (options.output.empty() || data.traces.empty()) {
+    if (options.output.empty() || trace_names.empty()) {
         error(diagnostics, "output", "an output path and at least one trace are required");
         return {};
     }
 
     auto channels = options.channels;
     if (channels.empty()) {
-        for (std::size_t i = 1; i <= data.traces.size(); ++i)
+        for (std::size_t i = 1; i <= trace_names.size(); ++i)
             channels.push_back(i);
     }
     std::set<std::size_t> distinct;
     for (const auto channel : channels) {
-        if (channel == 0 || channel > data.traces.size() || !distinct.insert(channel).second) {
+        if (channel == 0 || channel > trace_names.size() || !distinct.insert(channel).second) {
             error(diagnostics, "output", "invalid or repeated channel index " + std::to_string(channel));
             return {};
         }
@@ -324,7 +333,7 @@ std::optional<OutputPlan> plan_outputs(const FileData& data, const fs::path& inp
     if (plan.directory.empty())
         plan.directory = fs::path{"."};
 
-    const auto labels = channel_names(data);
+    const auto labels = channel_names(trace_names);
     const auto stem = safe_component(path_to_utf8(input.stem()), "record");
     for (const auto channel : plan.channels)
         plan.targets.push_back(named_file ? output
@@ -346,6 +355,10 @@ std::optional<OutputPlan> plan_outputs(const FileData& data, const fs::path& inp
 bool validate_target(const fs::path& target, std::span<const fs::path> protected_paths, bool overwrite,
                      std::span<const fs::path> reserved, Diagnostics& diagnostics,
                      std::string_view protected_reason) {
+    if (target.empty()) {
+        error(diagnostics, "output", "a destination path is required");
+        return false;
+    }
     std::error_code ec;
     const auto status = fs::symlink_status(target, ec);
     const bool missing = status.type() == fs::file_type::not_found &&
@@ -391,43 +404,65 @@ bool validate_targets(const OutputPlan& plan, std::span<const fs::path> protecte
     return true;
 }
 
-std::vector<fs::path> publish_outputs(const FileData& data, const OutputPlan& plan,
-                                      const WriteOptions& writer, bool overwrite,
-                                      Diagnostics& diagnostics, std::string* stage,
-                                      std::span<const fs::path> protected_paths,
-                                      std::span<const fs::path> reserved,
-                                      std::string_view protected_reason) {
+std::vector<fs::path> publish_artifacts(std::span<const OutputArtifact> artifacts, bool overwrite,
+                                        Diagnostics& diagnostics, std::span<const fs::path> protected_paths,
+                                        std::span<const fs::path> reserved, std::string* stage,
+                                        std::string_view protected_reason) {
     std::vector<fs::path> written;
-    if (stage)
-        *stage = "publish";
-    std::error_code ec;
-    fs::create_directories(plan.directory, ec);
-    if (ec) {
-        error(diagnostics, "output", path_to_utf8(plan.directory) + ": " + ec.message());
-        return written;
+    std::vector<fs::path> targets;
+    targets.reserve(artifacts.size());
+    for (const auto& artifact : artifacts) {
+        if (!validate_target(artifact.target, protected_paths, overwrite, reserved, diagnostics, protected_reason))
+            return written;
+        for (const auto& other : targets) {
+            if (same_location(artifact.target, other)) {
+                error(diagnostics, "output", path_to_utf8(artifact.target) + ": multiple outputs target the same file");
+                return written;
+            }
+        }
+        targets.push_back(artifact.target);
     }
-    StagingDirectory stage_directory;
-    if (!make_stage(stage_directory, plan.directory, diagnostics))
-        return written;
-
-    if (!data.attributes.empty())
-        warn(diagnostics, "output", "source file-level format attributes are not exported");
+    for (const auto& target : targets) {
+        for (auto parent = target.parent_path(); !parent.empty() && parent != parent.parent_path();
+             parent = parent.parent_path()) {
+            if (std::ranges::any_of(targets, [&](const auto& other) { return same_location(parent, other); })) {
+                error(diagnostics, "output", path_to_utf8(parent) + ": an output is also needed as a directory");
+                return written;
+            }
+        }
+    }
 
     if (stage)
         *stage = "encode";
+    std::map<fs::path, StagingDirectory> staging;
     std::vector<fs::path> staged;
-    for (std::size_t i = 0; i < plan.channels.size(); ++i) {
-        const auto channel = plan.channels[i];
-        auto encoded = write(data.traces[channel - 1], writer);
+    staged.reserve(artifacts.size());
+    for (const auto& artifact : artifacts) {
+        auto encoded = artifact.encode();
         for (auto& diagnostic : encoded.diagnostics) {
-            diagnostic.channel = channel;
+            if (artifact.channel)
+                diagnostic.channel = artifact.channel;
             diagnostics.push_back(std::move(diagnostic));
         }
         if (has_errors(diagnostics))
             return written;
 
-        staged.push_back(stage_directory.path / std::to_string(i + 1));
-        std::ofstream stream(staged.back(), std::ios::binary | std::ios::trunc);
+        auto directory = artifact.target.parent_path();
+        if (directory.empty())
+            directory = ".";
+        auto [entry, inserted] = staging.try_emplace(directory);
+        if (inserted) {
+            std::error_code ec;
+            fs::create_directories(directory, ec);
+            if (ec) {
+                error(diagnostics, "output", path_to_utf8(directory) + ": " + ec.message());
+                return written;
+            }
+            if (!make_stage(entry->second, directory, diagnostics))
+                return written;
+        }
+        staged.push_back(entry->second.path / std::to_string(staged.size() + 1));
+        std::ofstream stream(staged.back(), std::ios::binary);
         if (stream && encoded.bytes.size() <= static_cast<std::size_t>(std::numeric_limits<std::streamsize>::max())) {
             stream.write(reinterpret_cast<const char*>(encoded.bytes.data()),
                          static_cast<std::streamsize>(encoded.bytes.size()));
@@ -436,33 +471,49 @@ std::vector<fs::path> publish_outputs(const FileData& data, const OutputPlan& pl
             stream.setstate(std::ios::failbit);
         }
         if (!stream) {
-            error(diagnostics, "output", path_to_utf8(plan.targets[i]) + ": could not stage the encoded file");
+            error(diagnostics, "output", path_to_utf8(artifact.target) + ": could not stage the encoded file");
             return written;
         }
     }
 
     if (stage)
         *stage = "publish";
-    written.reserve(plan.targets.size());
-    for (std::size_t i = 0; i < plan.targets.size(); ++i) {
-        // Re-check only the target about to be published: targets written earlier by this
-        // same plan are complete, and re-checking the whole plan would treat them as conflicts.
-        if (!validate_target(plan.targets[i], protected_paths, overwrite, reserved, diagnostics,
-                             protected_reason))
+    written.reserve(targets.size());
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        if (!validate_target(targets[i], protected_paths, overwrite, reserved, diagnostics, protected_reason))
             break;
-        ec.clear();
-        publish(staged[i], plan.targets[i], overwrite, ec);
+        std::error_code ec;
+        publish(staged[i], targets[i], overwrite, ec);
         if (ec) {
-            error(diagnostics, "output", path_to_utf8(plan.targets[i]) + ": " + ec.message());
+            error(diagnostics, "output", path_to_utf8(targets[i]) + ": " + ec.message());
             break;
         }
-        written.push_back(plan.targets[i]);
+        written.push_back(targets[i]);
     }
-    if (written.size() != plan.targets.size() && !written.empty()) {
+    if (!written.empty() && written.size() != targets.size()) {
         error(diagnostics, "output", "publication stopped after writing " +
-                      std::to_string(written.size()) + " of " + std::to_string(plan.targets.size()) + " files");
+                      std::to_string(written.size()) + " of " + std::to_string(targets.size()) + " files");
     }
     return written;
+}
+
+std::vector<fs::path> publish_outputs(const FileData& data, const OutputPlan& plan,
+                                      const WriteOptions& writer, bool overwrite,
+                                      Diagnostics& diagnostics, std::string* stage,
+                                      std::span<const fs::path> protected_paths,
+                                      std::span<const fs::path> reserved,
+                                      std::string_view protected_reason) {
+    if (!data.attributes.empty())
+        warn(diagnostics, "output", "source file-level format attributes are not exported");
+    std::vector<OutputArtifact> artifacts;
+    artifacts.reserve(plan.channels.size());
+    for (std::size_t i = 0; i < plan.channels.size(); ++i) {
+        const auto channel = plan.channels[i];
+        artifacts.push_back({plan.targets[i], [&data, &writer, channel] {
+            return write(data.traces[channel - 1], writer);
+        }, channel});
+    }
+    return publish_artifacts(artifacts, overwrite, diagnostics, protected_paths, reserved, stage, protected_reason);
 }
 
 } // namespace detail

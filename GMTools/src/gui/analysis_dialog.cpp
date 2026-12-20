@@ -81,10 +81,31 @@ std::vector<CurveSeries> curve(const std::vector<double>& x, const std::vector<d
     return {std::move(series)};
 }
 
+std::vector<std::shared_ptr<const Trace>> share_traces(const std::shared_ptr<const FileData>& data) {
+    std::vector<std::shared_ptr<const Trace>> traces;
+    traces.reserve(data->traces.size());
+    for (const auto& trace : data->traces)
+        traces.emplace_back(data, &trace);
+    return traces;
+}
+
 }  // namespace
 
 AnalysisDialog::AnalysisDialog(FileData data, std::filesystem::path source, std::size_t channel, QWidget* parent)
-    : QDialog(parent), data_(std::move(data)), source_(std::move(source)), channel_(channel) {
+    : AnalysisDialog(std::make_shared<FileData>(std::move(data)), std::move(source), channel, parent) {}
+
+AnalysisDialog::AnalysisDialog(std::shared_ptr<const FileData> data, std::filesystem::path source,
+                               std::size_t channel, QWidget* parent)
+    : AnalysisDialog(share_traces(data), std::move(source), channel, parent) {}
+
+AnalysisDialog::AnalysisDialog(std::shared_ptr<const Trace> processed, std::filesystem::path source, QWidget* parent)
+    : AnalysisDialog(std::vector{std::move(processed)}, std::move(source), 0, parent) {
+    setWindowTitle(tr("Processed data analysis"));
+}
+
+AnalysisDialog::AnalysisDialog(std::vector<std::shared_ptr<const Trace>> traces, std::filesystem::path source,
+                               std::size_t channel, QWidget* parent)
+    : QDialog(parent), traces_(std::move(traces)), source_(std::move(source)), channel_(channel) {
     setWindowTitle(tr("Data analysis"));
     resize(1080, 780);
     build_ui();
@@ -351,9 +372,9 @@ void AnalysisDialog::build_ui() {
 void AnalysisDialog::populate_channels(std::size_t channel) {
     channels_->blockSignals(true);
     channels_->clear();
-    const auto& traces = data_.traces;
+    const auto& traces = traces_;
     for (std::size_t i = 0; i < traces.size(); ++i) {
-        const auto& item = traces[i];
+        const auto& item = *traces[i];
         QString label = QStringLiteral("%1 · %2 · %3").arg(channel_name(item, i), quantity_text(item.quantity),
                                                            QString::fromStdString(std::string{name(item.unit)}));
         channels_->addItem(label, static_cast<qulonglong>(i));
@@ -367,11 +388,11 @@ void AnalysisDialog::populate_channels(std::size_t channel) {
 }
 
 const Trace& AnalysisDialog::trace() const {
-    return data_.traces[channel_];
+    return *traces_[channel_];
 }
 
 void AnalysisDialog::channel_changed(int index) {
-    if (index < 0 || static_cast<std::size_t>(index) >= data_.traces.size())
+    if (index < 0 || static_cast<std::size_t>(index) >= traces_.size())
         return;
     channel_ = static_cast<std::size_t>(index);
     spectrum_valid_ = false;
@@ -446,7 +467,7 @@ void AnalysisDialog::refresh_summary() {
     if (!item.samples.empty())
         text += QStringLiteral(" · %1 samples").arg(item.samples.size());
     heading_->setText(text);
-    status_->setText(tr("%1 channels in this record").arg(data_.traces.size()));
+    status_->setText(tr("%1 channels in this record").arg(traces_.size()));
 }
 
 void AnalysisDialog::refresh_tab() {
@@ -509,7 +530,7 @@ void AnalysisDialog::compute_spectrum() {
         else
             options.nfft = static_cast<std::size_t>(nfft_->value());
     }
-    Trace copy = trace();
+    auto input = traces_[channel_];
     cancel_ = std::make_shared<std::atomic<bool>>(false);
     const auto cancel = cancel_;
     options.stop = [cancel] { return cancel->load(); };
@@ -519,9 +540,9 @@ void AnalysisDialog::compute_spectrum() {
     status_->setText(tr("Computing the spectrum…"));
     run_background(
         this,
-        [copy = std::move(copy), options]() mutable {
+        [input = std::move(input), options]() {
             Diagnostics diagnostics;
-            Spectrum spectrum = calculate_spectrum(copy, options, diagnostics);
+            Spectrum spectrum = calculate_spectrum(*input, options, diagnostics);
             return std::pair<Spectrum, Diagnostics>{std::move(spectrum), std::move(diagnostics)};
         },
         [this, generation](const TaskResult<std::pair<Spectrum, Diagnostics>>& result) {
@@ -573,7 +594,7 @@ void AnalysisDialog::compute_response() {
     options.period_min_seconds = period_min_->value();
     options.period_max_seconds = period_max_->value();
     options.period_step_seconds = period_step_->value();
-    Trace copy = trace();
+    auto input = traces_[channel_];
     cancel_ = std::make_shared<std::atomic<bool>>(false);
     const auto cancel = cancel_;
     options.stop = [cancel] { return cancel->load(); };
@@ -583,9 +604,9 @@ void AnalysisDialog::compute_response() {
     status_->setText(tr("Computing the response spectrum…"));
     run_background(
         this,
-        [copy = std::move(copy), options]() mutable {
+        [input = std::move(input), options]() {
             Diagnostics diagnostics;
-            ResponseSpectrum spectrum = calculate_response_spectrum(copy, options, diagnostics);
+            ResponseSpectrum spectrum = calculate_response_spectrum(*input, options, diagnostics);
             return std::pair<ResponseSpectrum, Diagnostics>{std::move(spectrum), std::move(diagnostics)};
         },
         [this, generation](const TaskResult<std::pair<ResponseSpectrum, Diagnostics>>& result) {

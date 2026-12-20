@@ -26,7 +26,7 @@ struct CropOptions {
     std::optional<double> end_seconds;
 };
 
-// Only a linear trend is supported in v1.
+// 0 removes the mean, and 1 removes a linear trend.
 struct DetrendOptions {
     int order{1};
 };
@@ -89,7 +89,7 @@ struct ProcessingTrace {
     // Time offset from the first sample of the processing baseline, accumulated
     // across crops. Only known when dt is known.
     std::optional<double> elapsed_offset_seconds;
-    // Sample offset when the grid is unchanged but dt is unknown.
+    // Offset on the source sample grid, when the processed start maps to it.
     std::optional<std::size_t> sample_offset;
     // Actual end-of-record time shift reported by a resample step.
     std::optional<double> resample_end_shift_seconds;
@@ -105,11 +105,13 @@ struct ProcessingRequest {
     ProcessingRecipe recipe;
     std::vector<std::size_t> channels;  // explicit 1-based source indices; empty is an error
     std::function<bool()> stop;
+    // Callers consuming traces directly can omit the extra FileData copy.
+    bool include_file_data{true};
 };
 
 struct FileProcessingResult {
     ProcessingState state{ProcessingState::Failed};
-    std::optional<FileData> data;  // channels in the original order; only on success
+    std::optional<FileData> data;  // selected traces in source order, if requested and successful
     std::vector<std::size_t> channels;
     std::vector<ProcessingTrace> traces;
     Diagnostics diagnostics;

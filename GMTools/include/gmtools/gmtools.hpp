@@ -125,9 +125,19 @@ struct WriteOptions {
     std::optional<MseedEncoding> mseed_encoding;
 };
 
+struct WaveformEncoding {
+    std::size_t samples{};
+    std::optional<double> dt_seconds;
+    Quantity quantity{Quantity::Unknown};
+    Unit unit{Unit::Unknown};
+};
+
 struct WriteResult {
     std::vector<std::byte> bytes;
     Diagnostics diagnostics;
+    // Physical interpretation of the encoded samples. A format can omit the
+    // unit label even when the values have a known engineering unit.
+    std::optional<WaveformEncoding> waveform;
 };
 
 struct InputFile {

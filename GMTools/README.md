@@ -193,7 +193,7 @@ v1 的可选 `provenance` 对象用 `original_quantity` 和 `original_unit` 保�
 }
 ```
 
-标定步的 `factor` 以所列物理单位每 count 表示，调幅步的 `factor` 为实际乘数。回读时从文件直接取样本和当前单位，`gmtools info` 和 GUI 的 **Metadata** 可查看 `history.*`。再次显式调幅或换算会追加步骤。缺少来源对象的旧 v1 文件照常读入。读取时跳过未知扩展字段和步骤类型，已知字段的单位、乘数或结构无效时会报错。格式专有头段和未应用的候选灵敏度不随该对象导出。
+标定步的 `factor` 以所列物理单位每 count 表示，调幅步的 `factor` 为实际乘数。回读时从文件直接取样本和当前单位，`gmtools info` 和 GUI 的 **Metadata** 可查看 `history.*`。再次显式调幅或换算会追加步骤。缺少来源对象的旧 v1 文件照常读入。读取时保留未知步骤并给出诊断。已知步骤的单位、乘数或结构无效时会报错。格式专有头段和未应用的候选灵敏度不随该对象导出。
 
 ## 文本解析配置
 
@@ -313,8 +313,9 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 
 - **配方文件**：`--save-recipe FILE` 与 `--recipe FILE` 使用 `kind = "gmtools-processing-recipe"`、`schema_version = 1` 的严格 JSON；未知字段、重复键、越界参数会被拒绝。配方只保存处理步骤，不保存路径、覆盖许可或通道身份。配方与内联步骤不能同时给出。
 - **输出**：`--to` 与 `-o` 必须成对出现，复用现有 Writer、单位换算、暂存与发布规则；目标已存在时需 `--overwrite`，源文件本身永不覆盖。省略写出参数时打印 JSON 摘要。
+- **截取后的时间**：处理比较使用实际秒偏移或源样本偏移。截取生成的相对起点随自描述文本保留。若缺少采样间隔且截取移除了首样本，新的首样本 UTC 与相对起点保持未知。
 - **步骤历史**：每个处理结果在 `history.processing.steps` 中记录每一步的 `type = "processing"` 事件，包括操作名、实现名、实际参数及输入/输出摘要；`history.processing.runs` 记录每次运行的配方与步数。处理前若存在活动标定或数值缩放，会先归档为 `type = "archive"` 事件并清除活动字段，因此回读已标定的 counts 派生结果不会再次乘标定系数。自描述文本的 `provenance.steps` 按顺序保留这些事件，读入时只恢复、不重放。
-- **执行报告与侧车**：`--processing-report PATH` 写出 `kind = "gmtools-processing-report"` 的 JSON，包含配方、源文件、每通道的参数与步骤；`--history-sidecar` 在每个写出的波形旁生成 `<name>.processing.json`，供不携带元信息的格式记录来源与步骤。两者都与波形共用暂存与发布规则，源文件与已有目标默认不被覆盖。
+- **执行报告与侧车**：`--processing-report PATH` 保存源文件、实际配方及各源通道的有序执行历史。`--history-sidecar` 在每个波形旁写出 `<name>.processing.json`，其中 `encoded_waveform` 记录写入数值所用的单位及实际采样间隔。GUI 的处理结果导出也提供两项选项。波形、报告、侧车及 `--save-recipe` 统一校验目标并暂存。目标之间发生路径冲突时，即使允许覆盖也会拒绝。发布阶段若中途失败，会报告已写出的文件。
 - **多通道**：`--channel` 选择单个通道；省略时处理全部通道。GUI 的“要处理的通道”复选框与“查看通道”分离，可以一次处理多个通道而只绘制当前查看的一个，导出默认写出全部已处理通道并允许筛选。
 
 ## GUI

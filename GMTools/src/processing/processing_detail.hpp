@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace gmtools::detail {
@@ -27,6 +28,11 @@ bool filter_signal(std::vector<double>& samples, const FilterCoefficients& coeff
 
 // Length of the odd-reflection padding used by zero-phase filtering.
 std::size_t filter_padding_length(const FilterCoefficients& coefficients);
+
+inline Trace trace_with_samples(const Trace& input, std::vector<double> samples) {
+    return {input.name, std::move(samples), input.dt_seconds, input.relative_start_seconds,
+            input.start_time, input.quantity, input.unit, input.attributes};
+}
 
 struct OperationOutcome {
     Trace trace;

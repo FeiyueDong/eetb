@@ -29,7 +29,10 @@ class AnalysisPlot;
 class ProcessingDialog final : public QDialog {
     Q_OBJECT
 public:
+    // The requested channel is a 1-based index in the source file.
     ProcessingDialog(FileData data, std::filesystem::path source, std::size_t channel, QWidget* parent = nullptr);
+    ProcessingDialog(std::shared_ptr<const FileData> data, std::filesystem::path source,
+                     std::size_t channel, QWidget* parent = nullptr);
 
     // Replaces the ordered step list; the caller decides when to run it. Used by
     // automation and by the "load recipe" path so both share one entry point.
@@ -43,17 +46,13 @@ private:
     void build_layout();
     void reload_channels();
     void refresh_time_plot();
-    void refresh_processed_view();
     void refresh_selection_list();
-    void refresh_spectrum();
     void refresh_spectrum_plots();
     void ensure_spectra();
-    void start_spectrum_computation();
-    QString spectrum_signature() const;
-    void reset_spectrum_cache();
+    void reset_spectrum_cache(bool keep_original = false);
+    bool finish_closing();
     void refresh_summary();
     void invalidate_result();
-    void add_operation();
     void edit_selected();
     void remove_selected();
     void move_selected(int delta);
@@ -70,28 +69,32 @@ private:
     void refresh_step_list();
     QString describe_operation(const ProcessingOperation& operation) const;
     const Trace* current_trace() const;
+    const ProcessingTrace* viewed_result() const;
 
     std::shared_ptr<const FileData> data_;
     std::filesystem::path source_;
     std::size_t channel_{1};
     std::vector<ProcessingOperation> operations_;
-    std::optional<ProcessingResult> result_;
-    std::optional<FileProcessingResult> batch_result_;
+    std::shared_ptr<const FileProcessingResult> batch_result_;
+    ProcessingRecipe executed_recipe_;
+    std::optional<std::filesystem::path> loaded_recipe_path_;
+    std::string recipe_name_{"custom"};
     std::vector<std::size_t> selected_channels_;
     std::shared_ptr<std::atomic<bool>> stop_;
     bool busy_{};
     bool closing_{};
-    unsigned generation_{};
-    unsigned processed_revision_{};
 
-    // Spectra are computed once per (data revision, channel, spectrum type) and
-    // cached as values; the plots only render them.
-    std::optional<Spectrum> spectrum_original_;
-    std::optional<Spectrum> spectrum_processed_;
-    QString spectrum_key_;
-    bool spectrum_busy_{};
+    struct SpectrumPreview {
+        Spectrum spectrum;
+        Diagnostics diagnostics;
+    };
+    std::optional<SpectrumPreview> spectrum_original_;
+    std::optional<SpectrumPreview> spectrum_processed_;
+    unsigned spectrum_generation_{};
     std::shared_ptr<std::atomic<bool>> spectrum_stop_;
 
+    QWidget* selection_controls_{};
+    QWidget* recipe_controls_{};
     QComboBox* channel_box_{};
     QListWidget* steps_{};
     QPushButton* edit_button_{};

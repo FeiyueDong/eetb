@@ -617,6 +617,9 @@ void MainWindow::edit_trace() {
     const auto row = channels_->currentRow();
     if (busy_ || row < 0 || !parsed_)
         return;
+    // Open analysis and processing windows retain the previous snapshot.
+    if (!parsed_.unique())
+        parsed_ = std::make_shared<ReadResult>(*parsed_);
     auto& trace = parsed_->data.traces[static_cast<std::size_t>(row)];
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Edit channel parameters"));
@@ -733,7 +736,8 @@ void MainWindow::open_analysis() {
         QMessageBox::information(this, tr("Data analysis"), tr("Select a channel first."));
         return;
     }
-    auto* dialog = new AnalysisDialog(parsed_->data, input_, static_cast<std::size_t>(row), this);
+    auto snapshot = std::shared_ptr<const FileData>(parsed_, &parsed_->data);
+    auto* dialog = new AnalysisDialog(std::move(snapshot), input_, static_cast<std::size_t>(row), this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->show();
 }
@@ -746,7 +750,8 @@ void MainWindow::open_processing() {
         QMessageBox::information(this, tr("Signal processing"), tr("Select a channel first."));
         return;
     }
-    auto* dialog = new ProcessingDialog(parsed_->data, input_, static_cast<std::size_t>(row), this);
+    auto snapshot = std::shared_ptr<const FileData>(parsed_, &parsed_->data);
+    auto* dialog = new ProcessingDialog(std::move(snapshot), input_, static_cast<std::size_t>(row) + 1, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->show();
 }

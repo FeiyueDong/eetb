@@ -492,6 +492,8 @@ WriteResult write_sac(const Trace& trace, const WriteOptions& options) {
         warn(result.diagnostics, "sac", "IDEP does not encode digital counts");
     if (retained_attributes < trace.attributes.size())
         warn(result.diagnostics, "sac", "some source attributes are not written");
+    result.waveform = WaveformEncoding{trace.samples.size(), version == 6 ? static_cast<float>(dt) : dt,
+                                       trace.quantity, trace.unit};
     return result;
 }
 

@@ -287,6 +287,7 @@ WriteResult write_mseed(const Trace& trace, const WriteOptions& options) {
     std::int32_t size{};
     int status{};
     std::int64_t header_samples{};
+    std::optional<double> first_encoded_dt;
     std::uint64_t max_residual{};
     Record encoded_header;
     while ((status = msr3_pack_next(packer.value, &chunk, &size)) == 1) {
@@ -314,6 +315,8 @@ WriteResult write_mseed(const Trace& trace, const WriteOptions& options) {
                   "encoded identifier, encoding or timing differs from the requested record");
             return result;
         }
+        if (!first_encoded_dt)
+            first_encoded_dt = encoded_dt;
         max_residual = std::max(max_residual, residual);
         header_samples += header.samplecnt;
         const auto bytes = std::as_bytes(std::span{chunk, static_cast<std::size_t>(size)});
@@ -332,6 +335,7 @@ WriteResult write_mseed(const Trace& trace, const WriteOptions& options) {
     if (trace.unit != Unit::Unknown || trace.quantity != Quantity::Unknown || !trace.attributes.empty() ||
         trace.relative_start_seconds)
         warn(result.diagnostics, "miniseed", "engineering units, relative origin and extra metadata are not written");
+    result.waveform = WaveformEncoding{trace.samples.size(), first_encoded_dt, trace.quantity, trace.unit};
     return result;
 }
 

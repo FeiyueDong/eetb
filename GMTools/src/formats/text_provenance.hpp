@@ -5,7 +5,9 @@
 
 namespace gmtools::detail {
 
-void read_text_provenance(const nlohmann::json& provenance, Trace& trace);
+nlohmann::json recorded_provenance(const Trace& trace);
+nlohmann::json provenance_events(const Trace& trace);
+void read_text_provenance(const nlohmann::json& provenance, Trace& trace, Diagnostics& diagnostics);
 void write_text_provenance(nlohmann::json& header, const Trace& trace);
 
 } // namespace gmtools::detail

@@ -155,7 +155,7 @@ target("gmtools_core")
     add_files("src/analysis/statistics.cpp", "src/analysis/intensity.cpp", "src/analysis/spectrum.cpp",
               "src/analysis/response_spectrum.cpp", "src/analysis/result_io.cpp")
     add_files("src/processing/processing.cpp", "src/processing/steps.cpp", "src/processing/filter.cpp",
-              "src/processing/resample.cpp", "src/processing/recipe.cpp")
+              "src/processing/resample.cpp", "src/processing/recipe.cpp", "src/processing/result_io.cpp")
     add_files("src/core/data.cpp", "src/core/metadata.cpp", "src/core/files.cpp", "src/core/profile.cpp",
               "src/core/preset.cpp", "src/core/batch.cpp",
               "src/formats/registry.cpp", "src/formats/text.cpp", "src/formats/text_provenance.cpp", "src/formats/peer.cpp",
@@ -193,7 +193,7 @@ if has_config("build_gui") then
                   "src/gui/localization.cpp", "src/gui/settings.cpp", "src/gui/settings_dialog.cpp",
                   "src/gui/preset_store.cpp", "src/gui/preset_dialog.cpp", "src/gui/batch_dialog.cpp",
                   "src/gui/analysis_plot.cpp", "src/gui/analysis_dialog.cpp",
-                  "src/gui/processing_dialog.cpp",
+                  "src/gui/processing_dialog.cpp", "src/gui/processing_export_dialog.cpp",
                   "src/gui/plot_range.cpp", "src/gui/plot_points.cpp")
         add_files("src/gui/*.hpp")
         after_build(function (target)

@@ -1,0 +1,876 @@
+#include "core/batch.hpp"
+#include "core/converter.hpp"
+#include "core/data.hpp"
+#include "core/plot_points.hpp"
+#include "core/reader.hpp"
+#include "core/settings.hpp"
+#include "writers/text.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using namespace mdc;
+namespace fs = std::filesystem;
+
+namespace {
+std::size_t checks = 0;
+
+void check(bool condition, const std::string &message) {
+    ++checks;
+    if (!condition) throw std::runtime_error("CHECK FAILED: " + message);
+}
+
+template <typename F>
+void expect_throw(F &&fn, const std::string &fragment, const std::string &label) {
+    ++checks;
+    try {
+        fn();
+    } catch (const std::exception &e) {
+        if (std::string(e.what()).find(fragment) == std::string::npos)
+            throw std::runtime_error("wrong error for " + label + ": " + e.what());
+        return;
+    }
+    throw std::runtime_error("expected failure for " + label);
+}
+
+std::string read_text(const fs::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+
+std::vector<std::string> split(const std::string &line, char delimiter) {
+    std::vector<std::string> parts;
+    std::istringstream in(line);
+    std::string part;
+    while (std::getline(in, part, delimiter)) parts.push_back(part);
+    return parts;
+}
+
+double to_double(const std::string &text) {
+    char *end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0') throw std::runtime_error("bad number: " + text);
+    return value;
+}
+
+bool near(double a, double b, double tolerance = 1e-12) {
+    return std::abs(a - b) <= tolerance * std::max({1.0, std::abs(a), std::abs(b)});
+}
+
+const ChannelData &channel_by_code(const MonitorData &data, std::string_view code) {
+    for (const auto &channel : data.channels)
+        if (channel.channel_code == code) return channel;
+    throw std::runtime_error("missing channel " + std::string(code));
+}
+
+void check_stats(const ChannelData &channel, std::size_t count, const std::vector<double> &first,
+                 const std::vector<double> &last, long long sum, double minimum, double maximum,
+                 const std::string &label) {
+    check(channel.raw_samples.size() == count, label + " sample count");
+    check(channel.converted, label + " converted");
+    for (std::size_t i = 0; i < first.size(); ++i)
+        check(channel.raw_samples[i] == first[i], label + " first[" + std::to_string(i) + "]");
+    for (std::size_t i = 0; i < last.size(); ++i)
+        check(channel.raw_samples[channel.raw_samples.size() - last.size() + i] == last[i],
+              label + " last[" + std::to_string(i) + "]");
+    long long actual_sum = 0;
+    double actual_min = std::numeric_limits<double>::infinity();
+    double actual_max = -std::numeric_limits<double>::infinity();
+    for (const auto value : channel.raw_samples) {
+        actual_sum += static_cast<long long>(value);
+        actual_min = std::min(actual_min, value);
+        actual_max = std::max(actual_max, value);
+    }
+    check(actual_sum == sum, label + " sum");
+    check(actual_min == minimum && actual_max == maximum, label + " min/max");
+}
+
+ChannelData make_channel(std::string name, Direction direction, std::vector<double> raw,
+                         double sensitivity = 2.0, double rate = 2.0) {
+    ChannelData channel;
+    channel.source_name = std::move(name);
+    channel.direction = direction;
+    channel.selected = true;
+    channel.sample_kind = SampleKind::Counts;
+    channel.quantity = Quantity::Acceleration;
+    channel.sensitivity = sensitivity;
+    channel.file_sensitivity = sensitivity;
+    channel.sensitivity_origin = "文件";
+    channel.sample_rate = rate;
+    channel.start_time = TimePoint{std::chrono::seconds{0}};
+    channel.raw_samples = std::move(raw);
+    channel.segments.push_back(TimeSegment{*channel.start_time, 0, channel.raw_samples.size()});
+    channel.continuous = true;
+    recompute_channel(channel, OutputUnit::Mps2);
+    return channel;
+}
+
+MonitorData make_data(std::vector<ChannelData> channels, const fs::path &source) {
+    MonitorData data;
+    data.source = source;
+    data.format = FileFormat::Dat;
+    data.channels = std::move(channels);
+    refresh_origin(data);
+    return data;
+}
+
+void test_sit_fixture(const fs::path &project_dir) {
+    const auto path = project_dir / "tests" / "fixtures" / "sit_1s.dat";
+    const auto data = read_monitor_file(path);
+    check(data.format == FileFormat::Dat, "SIT fixture format");
+    check(data.channels.size() == 3, "SIT fixture channels");
+    check(data.channels[0].channel_code == "EIN" && data.channels[1].channel_code == "EIE" &&
+              data.channels[2].channel_code == "EIZ",
+          "SIT fixture channel order");
+    const auto &ns = channel_by_code(data, "EIN");
+    const auto &ew = channel_by_code(data, "EIE");
+    const auto &ud = channel_by_code(data, "EIZ");
+    check(ns.direction == Direction::NS && ew.direction == Direction::EW &&
+              ud.direction == Direction::UD,
+          "SIT fixture directions");
+    check(ns.raw_samples.size() == 100 && ew.raw_samples.size() == 100 &&
+              ud.raw_samples.size() == 100,
+          "SIT fixture sample counts");
+    check(ns.raw_samples[0] == 19 && ew.raw_samples[0] == -8 && ud.raw_samples[0] == 8,
+          "SIT fixture first samples");
+    check(ns.sample_rate == 100.0 && ns.sensitivity == 100000.0, "SIT fixture metadata");
+    check(format_time(*ns.start_time) == "2026-10-22 14:00:00.000000 UTC", "SIT fixture start time");
+    check(ns.continuous && ns.segments.size() == 1, "SIT fixture continuous");
+}
+
+void test_real_samples(const fs::path &data_dir, const fs::path &temp) {
+    const auto dat_path = data_dir / "dat" / "SNFEY052026061400.dat";
+    const auto tdms_path = data_dir / "tdms" / "S01_20260820_110000_000_SIT_PYL06.tdms";
+    const auto mseed_path = data_dir / "mseed" / "dat-xm001-gs001-a1-20260126-14.mseed";
+    check(detect_format(dat_path) == FileFormat::Dat, "detect DAT");
+    check(detect_format(tdms_path) == FileFormat::Tdms, "detect TDMS");
+    check(detect_format(mseed_path) == FileFormat::ModifiedMseed, "detect mSEED");
+
+    const auto dat = read_monitor_file(dat_path);
+    check(dat.format == FileFormat::Dat, "DAT format");
+    check(dat.channels.size() == 3, "DAT 3 channels");
+    check(format_time(*dat.channels.front().start_time) == "2026-06-13 16:00:00.000000 UTC",
+          "DAT start time");
+    {
+        const auto &ns = channel_by_code(dat, "EIN");
+        const auto &ew = channel_by_code(dat, "EIE");
+        const auto &ud = channel_by_code(dat, "EIZ");
+        check(ns.direction == Direction::NS && ew.direction == Direction::EW &&
+                  ud.direction == Direction::UD,
+              "DAT directions");
+        check(ns.sample_rate == 100.0 && ns.sensitivity == 100000.0, "DAT metadata");
+        check(ns.continuous && ns.segments.size() == 1, "DAT continuous");
+        check_stats(ns, 360000, {-2, -2, 6, -9, -18}, {5, -3, 0}, -3888, -164, 141, "DAT EIN");
+        check_stats(ew, 360000, {26, 4, -2, 18, 41}, {-18, -2, 3}, -6438, -321, 332, "DAT EIE");
+        check_stats(ud, 360000, {-25, -64, 84, 124, -32}, {67, 46, 22}, -7571, -812, 775, "DAT EIZ");
+        check(near(ew.physical_samples[0], 26.0 / 100000.0), "DAT physical conversion");
+    }
+
+    const auto tdms = read_monitor_file(tdms_path);
+    check(tdms.format == FileFormat::Tdms, "TDMS format");
+    check(tdms.channels.size() == 3, "TDMS 3 channels");
+    {
+        const auto &n = channel_by_code(tdms, "N");
+        const auto &e = channel_by_code(tdms, "E");
+        const auto &z = channel_by_code(tdms, "Z");
+        check(n.source_name == "/'Data'/'N'", "TDMS source name");
+        check(n.direction == Direction::NS && e.direction == Direction::EW &&
+                  z.direction == Direction::UD,
+              "TDMS directions");
+        check(n.sample_rate == 100.0, "TDMS rate");
+        check(n.sensitivity == 100000.0, "TDMS sensitivity");
+        check(format_time(*n.start_time) == "2026-08-20 03:00:00.000000 UTC", "TDMS start time");
+        check(n.continuous && n.segments.size() == 1, "TDMS continuous");
+        check_stats(n, 360000, {3, 8, 7, -1, 6}, {3, 8, 18}, 509586, -935, 912, "TDMS N");
+        check_stats(e, 360000, {-5, -3, 0, -2, -5}, {-6, -8, -12}, -64365, -2268, 2378, "TDMS E");
+        check_stats(z, 360000, {-18, -15, -5, -11, -13}, {2, 0, 6}, 77472, -4511, 4116, "TDMS Z");
+    }
+
+    const auto mseed = read_monitor_file(mseed_path);
+    check(mseed.format == FileFormat::ModifiedMseed, "mSEED format");
+    check(mseed.channels.size() == 3, "mSEED 3 channels");
+    check(mseed.channels[0].channel_code == "EIN" && mseed.channels[1].channel_code == "EIE" &&
+              mseed.channels[2].channel_code == "EIZ",
+          "mSEED original channel order");
+    {
+        const auto &ns = channel_by_code(mseed, "EIN");
+        const auto &ew = channel_by_code(mseed, "EIE");
+        const auto &ud = channel_by_code(mseed, "EIZ");
+        check(ns.source_name == "GS.A0084.A1.EIN", "mSEED source name");
+        check(ns.direction == Direction::NS && ew.direction == Direction::EW &&
+                  ud.direction == Direction::UD,
+              "mSEED directions");
+        check(ns.sample_rate == 100.0 && ns.sensitivity == 50000.0, "mSEED metadata");
+        check(format_time(*ns.start_time) == "2026-01-26 06:00:00.000000 UTC", "mSEED start time");
+        check(ns.continuous && ns.segments.size() == 1, "mSEED continuous");
+        check_stats(ns, 360000, {-2328, -2335, -2317, -2336, -2313}, {-2348, -2344, -2365},
+                    -841494557, -2838, -1797, "mSEED EIN");
+        check_stats(ew, 360000, {963, 999, 1033, 998, 999}, {980, 993, 1030}, 363958642, 388,
+                    1746, "mSEED EIE");
+        check_stats(ud, 360000, {491609, 491611, 491605, 491607, 491569},
+                    {491655, 491671, 491674}, 176987071118.0, 491387, 491902, "mSEED EIZ");
+    }
+
+    // 0 Hz 灵敏度扩展 + 备用灵敏度：基于真实 DAT 样本，把内嵌记录的灵敏度低 30 位清零。
+    {
+        auto bytes = [&]() {
+            std::ifstream in(dat_path, std::ios::binary);
+            return std::vector<char>((std::istreambuf_iterator<char>(in)),
+                                     std::istreambuf_iterator<char>());
+        }();
+        std::size_t patched = 0;
+        for (std::size_t i = 0; i + 64 <= bytes.size(); ++i) {
+            const auto *u = reinterpret_cast<const unsigned char *>(bytes.data() + i);
+            if ((bytes[i] == 'w') && (bytes[i + 1] == 'c' || bytes[i + 1] == 's' || bytes[i + 1] == 't') &&
+                u[48] == 0x03 && u[49] == 0xe8 && u[52] == 11 && u[53] == 1 && u[54] == 8) {
+                bytes[i + 60] = static_cast<char>(0xC0);
+                bytes[i + 61] = 0;
+                bytes[i + 62] = 0;
+                bytes[i + 63] = 0;
+                ++patched;
+                i += 255;
+            }
+        }
+        check(patched == 10800, "patched DAT sensitivity records");
+        const auto no_sens_path = temp / "no_sensitivity.dat";
+        {
+            std::ofstream out(no_sens_path, std::ios::binary);
+            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        }
+        ReadOptions options;
+        options.fallback_dat = 12345.0;
+        const auto data = read_monitor_file(no_sens_path, options);
+        check(data.channels.size() == 3, "fallback channels");
+        check(data.channels[0].sensitivity == 12345.0, "fallback sensitivity value");
+        check(data.channels[0].sensitivity_origin == "默认", "fallback sensitivity origin");
+        check(data.channels[0].converted, "fallback conversion");
+    }
+
+    // 第二个真实文件用于覆盖同格式的另一个样本（起始时间与数值不同）。
+    {
+        const auto mseed2 =
+            read_monitor_file(data_dir / "mseed" / "dat-xm001-gs001-a1-20260126-15.mseed");
+        check(format_time(*mseed2.channels[0].start_time) == "2026-01-26 07:00:00.000000 UTC",
+              "mSEED second file start time");
+        const auto &ns = channel_by_code(mseed2, "EIN");
+        check_stats(ns, 360000, {-2369, -2347, -2338, -2341, -2370}, {-2348, -2346, -2311},
+                    -838973760, -2426, -2238, "mSEED second EIN");
+        const auto tdms2 =
+            read_monitor_file(data_dir / "tdms" / "S02_20260820_110000_000_SIT_PYL16.tdms");
+        const auto &n2 = channel_by_code(tdms2, "N");
+        check_stats(n2, 360000, {2, 0, -2, 0, 4}, {-53, -60, -57}, -172455, -859, 838,
+                    "TDMS second N");
+    }
+}
+
+void test_unit_and_sensitivity() {
+    MonitorData data = make_data({make_channel("EW", Direction::EW, {3, 5}, 2.0, 2.0)},
+                                 fs::path("dummy.dat"));
+    auto &channel = data.channels[0];
+    recompute_conversion(data, OutputUnit::Cmps2);
+    check(near(channel.display_samples[0], 150.0), "cm/s2 conversion");
+    recompute_conversion(data, OutputUnit::G);
+    check(near(channel.display_samples[0], 1.5 / 9.80665), "g conversion");
+    recompute_conversion(data, OutputUnit::Mps2);
+    check(near(channel.display_samples[0], 1.5), "back to m/s2");
+
+    // 手动修改灵敏度必须从原始计数重新计算，不得在上次结果上继续乘。
+    channel.sensitivity = 4.0;
+    recompute_channel(channel, OutputUnit::Mps2);
+    check(near(channel.display_samples[0], 0.75), "manual sensitivity");
+    channel.sensitivity = 2.0;
+    recompute_channel(channel, OutputUnit::Mps2);
+    check(near(channel.display_samples[0], 1.5), "restore sensitivity");
+
+    channel.sensitivity.reset();
+    channel.sensitivity_origin.clear();
+    recompute_channel(channel, OutputUnit::Mps2);
+    check(!channel.converted, "missing sensitivity unconverted");
+    ExportSettings settings;
+    settings.precision = 17;
+    const auto plan = plan_export(data, settings);
+    check(!plan.ok, "missing sensitivity blocks export");
+    std::string error;
+    check(!write_text_export(data, settings, fs::path("should_not_exist.csv"), error),
+          "writer rejects missing sensitivity");
+    check(error.find("灵敏度") != std::string::npos, "missing sensitivity message");
+
+    // NaN 不得静默写成 0。
+    channel.sensitivity = 2.0;
+    channel.raw_samples[0] = std::numeric_limits<double>::quiet_NaN();
+    recompute_channel(channel, OutputUnit::Mps2);
+    const auto nan_plan = plan_export(data, settings);
+    check(!nan_plan.ok, "NaN blocks export");
+}
+
+void test_synthetic_exports(const fs::path &temp) {
+    const auto source = temp / "input.dat";
+    {
+        std::ofstream out(source, std::ios::binary);
+        out << "source";
+    }
+    MonitorData data = make_data(
+        {make_channel("EW", Direction::EW, {3, 5}, 2.0, 2.0),
+         make_channel("NS", Direction::NS, {4, 6}, 2.0, 2.0)},
+        source);
+    ExportSettings settings;
+
+    const auto csv_path = temp / "out.csv";
+    std::string error;
+    check(write_text_export(data, settings, csv_path, error), "CSV export: " + error);
+    check(read_text(csv_path) == "EW,NS\n1.5,2\n2.5,3\n", "CSV content");
+
+    settings.time_column = true;
+    const auto csv_time_path = temp / "out_time.csv";
+    check(write_text_export(data, settings, csv_time_path, error), "CSV time export: " + error);
+    check(read_text(csv_time_path) == "EW,NS,Time\n1.5,2,0\n2.5,3,0.5\n", "CSV time content");
+
+    settings.format = ExportFormat::Txt;
+    settings.txt_delimiter = '\t';
+    settings.include_header = false;
+    settings.time_column = false;
+    const auto txt_path = temp / "out.txt";
+    check(write_text_export(data, settings, txt_path, error), "TXT export: " + error);
+    check(read_text(txt_path) == "1.5\t2\n2.5\t3\n", "TXT content");
+
+    settings.include_header = true;
+    settings.txt_delimiter = ' ';
+    const auto txt_header_path = temp / "out_header.txt";
+    check(write_text_export(data, settings, txt_header_path, error), "TXT header export: " + error);
+    check(read_text(txt_header_path) == "EW NS\n1.5 2\n2.5 3\n", "TXT header content");
+
+    // 通道顺序与缺失通道：只导出实际存在的列，不补零。
+    settings.format = ExportFormat::Csv;
+    settings.include_header = false;
+    settings.txt_delimiter = '\t';
+    settings.order = {Direction::NS, Direction::EW, Direction::UD};
+    const auto ordered_path = temp / "ordered.csv";
+    check(write_text_export(data, settings, ordered_path, error), "ordered export: " + error);
+    check(read_text(ordered_path) == "NS,EW\n2,1.5\n3,2.5\n", "ordered content");
+
+    MonitorData missing = make_data(
+        {make_channel("EW", Direction::EW, {3, 5}, 2.0, 2.0),
+         make_channel("UD", Direction::UD, {10, 12}, 2.0, 2.0)},
+        source);
+    settings.order = default_direction_order();
+    const auto missing_path = temp / "missing.csv";
+    check(write_text_export(missing, settings, missing_path, error), "missing channel export: " + error);
+    check(read_text(missing_path) == "EW,UD\n1.5,5\n2.5,6\n", "missing channel content");
+
+    // 单位换算。
+    settings.unit = OutputUnit::Cmps2;
+    const auto cm_path = temp / "cm.csv";
+    check(write_text_export(data, settings, cm_path, error), "cm export: " + error);
+    check(read_text(cm_path) == "EW,NS\n150,200\n250,300\n", "cm content");
+    settings.unit = OutputUnit::Mps2;
+
+    // 不覆盖已有文件；允许覆盖后可替换。
+    check(!write_text_export(data, settings, ordered_path, error), "existing blocks");
+    check(error.find("已存在") != std::string::npos, "existing message");
+    settings.overwrite = true;
+    check(write_text_export(data, settings, ordered_path, error), "overwrite works");
+    settings.overwrite = false;
+
+    // 禁止覆盖源文件。
+    error.clear();
+    check(!write_text_export(data, settings, source, error), "source protected");
+    check(error.find("源文件") != std::string::npos, "source protected message");
+
+    // 冲突/方向缺失/元数据不一致/间断。
+    {
+        MonitorData conflict = data;
+        conflict.channels.push_back(make_channel("EW2", Direction::EW, {1, 1}, 1.0, 2.0));
+        const auto plan = plan_export(conflict, settings);
+        check(!plan.ok, "direction conflict");
+        check(std::any_of(plan.errors.begin(), plan.errors.end(),
+                          [](const auto &e) { return e.find("冲突") != std::string::npos; }),
+              "conflict message");
+    }
+    {
+        MonitorData unknown = data;
+        unknown.channels[1].direction = Direction::Unknown;
+        const auto plan = plan_export(unknown, settings);
+        check(!plan.ok, "unknown direction blocks");
+    }
+    {
+        MonitorData mismatch = data;
+        mismatch.channels[1].sample_rate = 4.0;
+        check(!plan_export(mismatch, settings).ok, "rate mismatch blocks multi");
+        mismatch.channels[1].selected = false;
+        const auto single = plan_export(mismatch, settings);
+        check(single.ok, "single channel allowed with different rate");
+    }
+    {
+        MonitorData mismatch = data;
+        mismatch.channels[1].raw_samples = {4};
+        mismatch.channels[1].segments[0].count = 1;
+        recompute_channel(mismatch.channels[1], OutputUnit::Mps2);
+        check(!plan_export(mismatch, settings).ok, "length mismatch blocks multi");
+    }
+    {
+        MonitorData mismatch = data;
+        mismatch.channels[1].start_time = TimePoint{std::chrono::seconds{1}};
+        mismatch.channels[1].segments[0].start = mismatch.channels[1].start_time;
+        check(!plan_export(mismatch, settings).ok, "start mismatch blocks multi");
+    }
+    {
+        MonitorData gap = data;
+        auto &channel = gap.channels[0];
+        channel.raw_samples = {3, 5, 7, 9};
+        channel.segments = {TimeSegment{TimePoint{std::chrono::seconds{0}}, 0, 2},
+                            TimeSegment{TimePoint{std::chrono::seconds{5}}, 2, 2}};
+        channel.continuous = false;
+        recompute_channel(channel, OutputUnit::Mps2);
+        check(!plan_export(gap, settings).ok, "gap blocks multi");
+        ExportSettings single_time = settings;
+        single_time.time_column = true;
+        check(!plan_export(gap, single_time).ok, "gap blocks time column");
+        gap.channels[1].selected = false;
+        const auto single = plan_export(gap, single_time);
+        check(!single.ok, "gap single channel time column blocked");
+        single_time.time_column = false;
+        const auto values_only = plan_export(gap, single_time);
+        check(values_only.ok, "gap single channel values-only allowed");
+    }
+
+    // 采样率缺失。
+    {
+        MonitorData no_rate = data;
+        no_rate.channels[0].sample_rate.reset();
+        no_rate.channels[0].segments[0].start.reset();
+        no_rate.channels[0].start_time.reset();
+        no_rate.channels[1].sample_rate.reset();
+        no_rate.channels[1].segments[0].start.reset();
+        no_rate.channels[1].start_time.reset();
+        check(!plan_export(no_rate, settings).ok, "missing rate blocks multi");
+        no_rate.channels[1].selected = false;
+        check(plan_export(no_rate, settings).ok, "missing rate single values-only allowed");
+        ExportSettings with_time = settings;
+        with_time.time_column = true;
+        check(!plan_export(no_rate, with_time).ok, "missing rate blocks time column");
+    }
+
+    // 进度的数值格式化默认不降低精度；locale 不参与。
+    settings.precision = 3;
+    settings.unit = OutputUnit::Mps2;
+    const auto low_precision = temp / "precision.csv";
+    check(write_text_export(data, settings, low_precision, error), "precision export");
+    check(read_text(low_precision) == "EW,NS\n1.5,2\n2.5,3\n", "precision content");
+    settings.precision = 17;
+}
+
+void test_real_export(const fs::path &data_dir, const fs::path &temp) {
+    const auto dat_path = data_dir / "dat" / "SNFEY052026061400.dat";
+    const auto data = read_monitor_file(dat_path);
+    ExportSettings settings;
+    settings.time_column = true;
+    const auto target = temp / "real_export.csv";
+    std::string error;
+    check(write_text_export(data, settings, target, error), "real CSV export: " + error);
+
+    std::ifstream in(target, std::ios::binary);
+    check(static_cast<bool>(in), "open real export");
+    std::string line;
+    std::getline(in, line);
+    check(line == "EW,NS,UD,Time", "real header: " + line);
+    auto first = split(line, ',');
+    std::getline(in, line);
+    auto row = split(line, ',');
+    check(row.size() == 4, "real first row columns");
+    check(near(to_double(row[0]), 26.0 / 100000.0) && near(to_double(row[1]), -2.0 / 100000.0) &&
+              near(to_double(row[2]), -25.0 / 100000.0) && near(to_double(row[3]), 0.0),
+          "real first row values");
+    std::size_t rows = 2;
+    std::string last_line;
+    std::string current_line;
+    while (std::getline(in, current_line)) {
+        ++rows;
+        if (!current_line.empty()) last_line = current_line;
+    }
+    check(rows == 360001, "real row count");
+    auto last = split(last_line, ',');
+    check(last.size() == 4, "real last row columns");
+    check(near(to_double(last[0]), 3.0 / 100000.0) && near(to_double(last[1]), 0.0) &&
+              near(to_double(last[2]), 22.0 / 100000.0) && near(to_double(last[3]), 3599.99, 1e-9),
+          "real last row values");
+
+    // 再验证无时间列时的输出不包含 Time。
+    settings.time_column = false;
+    const auto target2 = temp / "real_export_no_time.csv";
+    check(write_text_export(data, settings, target2, error), "real CSV export 2: " + error);
+    std::ifstream in2(target2, std::ios::binary);
+    std::getline(in2, line);
+    check(line == "EW,NS,UD", "real no-time header");
+}
+
+void test_plot_points(const fs::path &data_dir) {
+    const auto dat = read_monitor_file(data_dir / "dat" / "SNFEY052026061400.dat");
+    const auto &ew = channel_by_code(dat, "EIE");
+    PlotRequest request;
+    request.x_min = 0.0;
+    request.x_max = 3600.0;
+    request.time_mode = true;
+    request.origin = selected_origin(dat);
+    request.pixel_width = 1000;
+    const auto series = build_plot_series(ew, request);
+    check(!series.empty(), "plot series");
+    std::size_t points = 0;
+    double minimum = std::numeric_limits<double>::infinity();
+    double maximum = -std::numeric_limits<double>::infinity();
+    for (const auto &item : series) {
+        points += item.x.size();
+        check(item.x.size() == item.y.size(), "plot x/y sizes");
+        for (std::size_t i = 1; i < item.x.size(); ++i)
+            check(item.x[i] >= item.x[i - 1], "plot x monotonic");
+        for (const auto value : item.y) {
+            minimum = std::min(minimum, value);
+            maximum = std::max(maximum, value);
+        }
+    }
+    check(points <= 2002, "plot points bounded");
+    check(minimum <= -321.0 / 100000.0 + 1e-15 && maximum >= 332.0 / 100000.0 - 1e-15,
+          "plot min/max preserved");
+
+    // 缩放后恢复原始点。
+    request.x_min = 0.0;
+    request.x_max = 0.19; // 20 个样本左右
+    const auto raw_series = build_plot_series(ew, request);
+    std::size_t raw_points = 0;
+    for (const auto &item : raw_series) raw_points += item.x.size();
+    check(raw_points >= 20 && raw_points <= 23, "raw visible points");
+
+    // 悬停查找来自实际采样；间断区间不返回虚构值。
+    check(nearest_visible_sample(ew, 0.01, true, selected_origin(dat)) == 1, "hover actual sample");
+    ChannelData gap = ew;
+    gap.raw_samples.assign(20, 1.0);
+    gap.display_samples.assign(20, 1.0);
+    gap.segments = {TimeSegment{TimePoint{std::chrono::seconds{0}}, 0, 10},
+                    TimeSegment{TimePoint{std::chrono::seconds{20}}, 10, 10}};
+    gap.continuous = false;
+    const auto gap_series = build_plot_series(gap, PlotRequest{0.0, 30.0, true, TimePoint{std::chrono::seconds{0}}, 100, 5000});
+    check(gap_series.size() == 2, "gap produces separate series");
+    check(!nearest_visible_sample(gap, 15.0, true, TimePoint{std::chrono::seconds{0}}).has_value(),
+          "hover in gap has no value");
+    check(nearest_visible_sample(gap, 20.0, true, TimePoint{std::chrono::seconds{0}}) == 10,
+          "hover after gap");
+}
+
+void test_scale(const fs::path &temp) {
+    const std::size_t n = 720000;
+    std::vector<ChannelData> channels;
+    for (const auto direction : {Direction::EW, Direction::NS, Direction::UD}) {
+        std::vector<double> raw(n);
+        for (std::size_t i = 0; i < n; ++i) raw[i] = static_cast<double>((i % 1000) - 500);
+        channels.push_back(make_channel(std::string(direction_name(direction)), direction,
+                                        std::move(raw), 100000.0, 200.0));
+    }
+    MonitorData data = make_data(std::move(channels), temp / "scale_input.dat");
+    ExportSettings settings;
+    settings.time_column = true;
+    const auto target = temp / "scale.csv";
+    std::string error;
+    const auto begin = std::chrono::steady_clock::now();
+    check(write_text_export(data, settings, target, error), "scale export: " + error);
+    const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+    std::ifstream in(target, std::ios::binary);
+    std::string line;
+    std::size_t lines = 0;
+    while (std::getline(in, line)) ++lines;
+    check(lines == n + 1, "scale row count");
+    check(in.eof(), "scale read complete");
+    std::cout << "[scale] 720000 x 3 CSV exported in " << elapsed << " s\n";
+
+    PlotRequest request;
+    request.x_min = 0.0;
+    request.x_max = static_cast<double>(n - 1) / 200.0;
+    request.time_mode = true;
+    request.origin = selected_origin(data);
+    request.pixel_width = 1200;
+    const auto series = build_plot_series(data.channels[0], request);
+    std::size_t points = 0;
+    for (const auto &item : series) points += item.x.size();
+    check(points <= 2402, "scale plot points bounded");
+}
+
+void test_corrupt_and_settings(const fs::path &data_dir, const fs::path &temp) {
+    {
+        const auto fake = temp / "fake.dat";
+        std::ofstream out(fake);
+        out << "this is not a DAT file\n";
+    }
+    expect_throw([&] { detect_format(temp / "fake.dat"); }, "无法识别", "extension-only fake file");
+    ReadOptions wrong_format;
+    wrong_format.format = FileFormat::Dat;
+    expect_throw([&] { read_monitor_file(temp / "fake.dat", wrong_format); },
+                 "DAT", "explicit wrong format");
+
+    {
+        std::ifstream in(data_dir / "mseed" / "dat-xm001-gs001-a1-20260126-14.mseed", std::ios::binary);
+        std::ofstream out(temp / "truncated.mseed", std::ios::binary);
+        std::vector<char> buffer(200);
+        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        out.write(buffer.data(), in.gcount());
+    }
+    expect_throw([&] { read_monitor_file(temp / "truncated.mseed"); }, "记录", "truncated mseed");
+
+    {
+        std::ofstream out(temp / "empty.mseed", std::ios::binary);
+    }
+    expect_throw([&] { detect_format(temp / "empty.mseed"); }, "为空", "empty file");
+
+    AppSettings settings;
+    settings.dark_theme = true;
+    settings.font_scale = 1.25f;
+    settings.window_width = 1600;
+    settings.window_height = 1000;
+    settings.last_input_dir = "/tmp/input";
+    settings.last_output_dir = "/tmp/output";
+    settings.dat.fallback_sensitivity = 12345.0;
+    settings.tdms.fallback_sensitivity = 23456.0;
+    settings.modified_mseed.fallback_sensitivity = 34567.0;
+    settings.export_defaults.format = ExportFormat::Txt;
+    settings.export_defaults.include_header = true;
+    settings.export_defaults.txt_delimiter = ' ';
+    settings.export_defaults.time_column = true;
+    settings.export_defaults.unit = OutputUnit::G;
+    settings.export_defaults.precision = 12;
+    settings.export_defaults.order = {Direction::NS, Direction::EW, Direction::UD};
+    settings.batch_overwrite = true;
+    const auto path = temp / "settings.json";
+    std::string error;
+    check(save_settings(path, settings, error), "save settings: " + error);
+    std::vector<std::string> warnings;
+    const auto loaded = load_settings(path, warnings);
+    check(warnings.empty(), "valid settings no warnings");
+    check(loaded.dark_theme && near(loaded.font_scale, 1.25) && loaded.window_width == 1600 &&
+              loaded.window_height == 1000,
+          "settings ui roundtrip");
+    check(loaded.dat.fallback_sensitivity == 12345.0 &&
+              loaded.tdms.fallback_sensitivity == 23456.0 &&
+              loaded.modified_mseed.fallback_sensitivity == 34567.0,
+          "settings read roundtrip");
+    check(loaded.export_defaults.format == ExportFormat::Txt &&
+              loaded.export_defaults.include_header && loaded.export_defaults.txt_delimiter == ' ' &&
+              loaded.export_defaults.time_column && loaded.export_defaults.unit == OutputUnit::G &&
+              loaded.export_defaults.precision == 12 &&
+              loaded.export_defaults.order == settings.export_defaults.order && loaded.batch_overwrite,
+          "settings export roundtrip");
+    const auto options = make_read_options(loaded, FileFormat::Tdms);
+    check(options.fallback_tdms == 23456.0, "make read options");
+
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << "{ invalid json";
+    }
+    warnings.clear();
+    const auto fallback = load_settings(path, warnings);
+    check(!warnings.empty(), "corrupt settings warning");
+    check(!fallback.dark_theme && fallback.window_width == 1280, "corrupt settings defaults");
+
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << R"({"ui":{"font_scale":-5,"window_width":"bad"},"export":{"precision":99,"order":["EW","NS","XX"]},"read":{"dat":{"fallback_sensitivity":-1}}})";
+    }
+    warnings.clear();
+    const auto invalid = load_settings(path, warnings);
+    check(warnings.size() >= 4, "invalid settings warnings");
+    check(invalid.window_width == 1280 && invalid.export_defaults.precision == 17 &&
+              !invalid.dat.fallback_sensitivity,
+          "invalid settings fallback");
+}
+
+void test_batch_conversion(const fs::path &data_dir, const fs::path &temp) {
+    const auto dat_path = data_dir / "dat" / "SNFEY052026061400.dat";
+    const auto root = temp / "batch";
+    const auto in_dir = root / "in";
+    const auto out_dir = root / "out";
+    fs::create_directories(in_dir);
+    fs::create_directories(out_dir);
+    const auto good = in_dir / "in_good.dat";
+    const auto bad = in_dir / "in_bad.dat";
+    const auto existing = in_dir / "existing.dat";
+    fs::copy_file(dat_path, good, fs::copy_options::overwrite_existing);
+    fs::copy_file(dat_path, existing, fs::copy_options::overwrite_existing);
+    {
+        std::ofstream out(bad, std::ios::binary);
+        out << "not a monitoring file";
+    }
+    const auto existing_output = out_dir / "b_existing_0003.csv";
+    {
+        std::ofstream out(existing_output, std::ios::binary);
+        out << "sentinel";
+    }
+
+    BatchJobOptions options;
+    options.inputs = {good, bad, existing};
+    options.output_directory = out_dir;
+    options.input_format = FileFormat::Auto;
+    options.export_settings = ExportSettings{};
+    options.naming = BatchNaming{"b_", "", true};
+    options.overwrite = false;
+    const auto planned = plan_batch_items(options);
+    check(planned.size() == 3, "batch planned count");
+    check(planned[0].output == out_dir / "b_in_good_0001.csv", "batch output name 1");
+    check(planned[1].output == out_dir / "b_in_bad_0002.csv", "batch output name 2");
+    check(planned[2].output == out_dir / "b_existing_0003.csv", "batch output name 3");
+
+    auto items = planned;
+    std::size_t updates = 0;
+    run_batch_job(options, items, std::stop_token{}, [&](std::size_t, const BatchItem &item) {
+        ++updates;
+        check(item.status != BatchStatus::Pending, "batch update status");
+    });
+    check(updates >= 6, "batch progress updates");
+    check(items[0].status == BatchStatus::Succeeded, "batch good succeeded");
+    check(items[1].status == BatchStatus::Failed, "batch bad failed");
+    check(items[1].message.find("DAT") != std::string::npos ||
+              items[1].message.find("识别") != std::string::npos,
+          "batch bad reason");
+    check(items[2].status == BatchStatus::Skipped, "batch existing skipped");
+    check(items[2].message.find("已存在") != std::string::npos, "batch skipped reason");
+    check(fs::exists(items[0].output), "batch good output exists");
+    check(!fs::exists(items[1].output), "batch bad output absent");
+    check(read_text(existing_output) == "sentinel", "batch existing not overwritten");
+
+    // 批量导出与单文件导出结果一致。
+    {
+        const auto data = read_monitor_file(good);
+        ExportSettings single_settings;
+        const auto single_path = out_dir / "single.csv";
+        std::string error;
+        check(write_text_export(data, single_settings, single_path, error), "batch reference export");
+        check(read_text(items[0].output) == read_text(single_path), "batch equals single export");
+    }
+
+    // 任务内输出路径冲突：即使允许覆盖也不能静默覆盖同批另一个结果。
+    {
+        const auto a_dir = root / "a";
+        const auto b_dir = root / "b";
+        const auto collision_out = root / "collision_out";
+        fs::create_directories(a_dir);
+        fs::create_directories(b_dir);
+        fs::create_directories(collision_out);
+        const auto a = a_dir / "dup.dat";
+        const auto b = b_dir / "dup.dat";
+        fs::copy_file(dat_path, a, fs::copy_options::overwrite_existing);
+        fs::copy_file(dat_path, b, fs::copy_options::overwrite_existing);
+        BatchJobOptions collision_options;
+        collision_options.inputs = {a, b};
+        collision_options.output_directory = collision_out;
+        collision_options.export_settings = ExportSettings{};
+        collision_options.overwrite = true;
+        auto collision_items = plan_batch_items(collision_options);
+        check(collision_items.size() == 2, "collision planned");
+        check(collision_items[0].status == BatchStatus::Pending, "collision first pending");
+        check(collision_items[1].status == BatchStatus::Skipped, "collision second skipped");
+        check(collision_items[1].message.find("冲突") != std::string::npos, "collision reason");
+        run_batch_job(collision_options, collision_items, std::stop_token{});
+        check(collision_items[0].status == BatchStatus::Succeeded, "collision first succeeded");
+        check(collision_items[1].status == BatchStatus::Skipped, "collision second remains skipped");
+    }
+
+    // 取消：当前文件安全结束；本测试在开始时即请求停止，所有项均未执行。
+    {
+        const auto cancel_out = root / "cancel_out";
+        fs::create_directories(cancel_out);
+        BatchJobOptions cancel_options = options;
+        cancel_options.inputs = {good, existing};
+        cancel_options.output_directory = cancel_out;
+        std::stop_source source;
+        source.request_stop();
+        auto cancel_items = plan_batch_items(cancel_options);
+        run_batch_job(cancel_options, cancel_items, source.get_token());
+        check(cancel_items.size() == 2, "cancel planned");
+        check(cancel_items[0].status == BatchStatus::NotRun &&
+                  cancel_items[1].status == BatchStatus::NotRun,
+              "cancel marks not run");
+        check(cancel_items[0].message.find("未执行") != std::string::npos, "cancel reason");
+        check(!fs::exists(cancel_out / "b_in_good_0001.csv"), "cancel wrote no output");
+    }
+
+    // 覆盖已有文件：批量覆盖选项生效。
+    {
+        const auto overwrite_out = root / "overwrite_out";
+        fs::create_directories(overwrite_out);
+        const auto target = overwrite_out / "in_good.csv";
+        {
+            std::ofstream out(target, std::ios::binary);
+            out << "old";
+        }
+        BatchJobOptions overwrite_options = options;
+        overwrite_options.inputs = {good};
+        overwrite_options.output_directory = overwrite_out;
+        overwrite_options.naming = BatchNaming{};
+        overwrite_options.naming.use_sequence = false;
+        overwrite_options.overwrite = true;
+        auto overwrite_items = plan_batch_items(overwrite_options);
+        check(overwrite_items[0].output == target, "batch overwrite target name");
+        run_batch_job(overwrite_options, overwrite_items, std::stop_token{});
+        check(overwrite_items[0].status == BatchStatus::Succeeded, "batch overwrite succeeds");
+        std::ifstream in(target, std::ios::binary);
+        std::string header;
+        std::getline(in, header);
+        check(header == "EW,NS,UD", "batch overwrite replaced content");
+    }
+}
+
+void test_batch_naming() {
+    BatchNaming naming{"pre_", "_suf", true};
+    const auto out = make_batch_output_path(fs::path("dir/SNFEY.dat"), 7, fs::path("out"), ExportFormat::Csv,
+                                            naming);
+    check(out == fs::path("out/pre_SNFEY_0007_suf.csv"), "batch naming csv");
+    const auto txt = make_batch_output_path(fs::path("dir/SNFEY.dat"), 1, fs::path("out"), ExportFormat::Txt,
+                                            BatchNaming{"", "", false});
+    check(txt == fs::path("out/SNFEY.txt"), "batch naming default txt");
+    check(validate_batch_naming(BatchNaming{"bad/", "", false}).has_value(), "batch naming slash");
+    check(validate_batch_naming(BatchNaming{"", "bad*", false}).has_value(), "batch naming star");
+    check(validate_batch_naming(BatchNaming{"ok_", "-v1", false}).has_value() == false,
+          "batch naming valid");
+    check(direction_order_name({Direction::NS, Direction::EW, Direction::UD}) == "NS / EW / UD",
+          "order name");
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    const fs::path project_dir = argc > 1 ? fs::path(argv[1]) : fs::current_path();
+    const fs::path data_dir = project_dir / "resource" / "data";
+    const fs::path temp = fs::temp_directory_path() /
+                          ("mdc_tests_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    try {
+        fs::create_directories(temp);
+        test_sit_fixture(project_dir);
+        test_real_samples(data_dir, temp);
+        test_unit_and_sensitivity();
+        test_synthetic_exports(temp);
+        test_real_export(data_dir, temp);
+        test_plot_points(data_dir);
+        test_scale(temp);
+        test_corrupt_and_settings(data_dir, temp);
+        test_batch_naming();
+        test_batch_conversion(data_dir, temp);
+        std::cout << "PASS: " << checks << " checks\n";
+    } catch (const std::exception &e) {
+        std::cerr << "FAIL: " << e.what() << "\n";
+        std::error_code ec;
+        fs::remove_all(temp, ec);
+        return 1;
+    }
+    std::error_code ec;
+    fs::remove_all(temp, ec);
+    return 0;
+}

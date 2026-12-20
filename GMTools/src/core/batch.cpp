@@ -10,28 +10,6 @@ namespace gmtools {
 namespace fs = std::filesystem;
 namespace {
 
-void notify(const BatchProgress& progress, const BatchResult& result) {
-    if (progress)
-        progress(result);
-}
-
-void summarize(BatchResult& result) {
-    auto& summary = result.summary;
-    summary.succeeded = summary.partial = summary.failed = summary.cancelled = 0;
-    summary.files_written = 0;
-    for (const auto& file : result.files) {
-        switch (file.state) {
-        case BatchFileState::Succeeded: ++summary.succeeded; break;
-        case BatchFileState::Partial: ++summary.partial; break;
-        case BatchFileState::Failed: ++summary.failed; break;
-        case BatchFileState::Cancelled: ++summary.cancelled; break;
-        case BatchFileState::Pending:
-        case BatchFileState::Running: break;
-        }
-        summary.files_written += file.written.size();
-    }
-}
-
 bool validate_options(const BatchOptions& options, Diagnostics& diagnostics) {
     if (options.inputs.empty())
         detail::error(diagnostics, "batch", "a batch requires at least one input file");
@@ -81,19 +59,28 @@ bool validate_options(const BatchOptions& options, Diagnostics& diagnostics) {
     return !has_errors(diagnostics);
 }
 
-} // namespace
-
-BatchResult convert_batch(const BatchOptions& options, const BatchProgress& progress, const BatchStop& stop) {
+BatchResult run_batch(const BatchOptions& options, const BatchProgress& progress,
+                      const detail::BatchFileProgress& file_progress, const BatchStop& stop) {
     BatchResult result;
     result.files.resize(options.inputs.size());
     for (std::size_t i = 0; i < options.inputs.size(); ++i)
         result.files[i].input = options.inputs[i];
     result.summary.total = options.inputs.size();
 
-    if (!validate_options(options, result.diagnostics)) {
-        summarize(result);
+    if (!validate_options(options, result.diagnostics))
         return result;
-    }
+
+    const auto notify = [&](std::size_t index) {
+        if (progress)
+            progress(result);
+        if (file_progress)
+            file_progress(index, result.files[index], result.summary);
+    };
+    const auto fail = [&](std::size_t index) {
+        result.files[index].state = BatchFileState::Failed;
+        ++result.summary.failed;
+        notify(index);
+    };
 
     std::vector<fs::path> originals = options.inputs;
     std::vector<fs::path> reserved;
@@ -106,28 +93,24 @@ BatchResult convert_batch(const BatchOptions& options, const BatchProgress& prog
         auto& file = result.files[next];
         file.state = BatchFileState::Running;
         file.stage = "read";
-        notify(progress, result);
+        notify(next);
 
         auto input = load_file(file.input);
         if (has_errors(input.diagnostics)) {
             file.diagnostics = std::move(input.diagnostics);
-            file.state = BatchFileState::Failed;
-            summarize(result);
-            notify(progress, result);
+            fail(next);
             continue;
         }
 
         file.stage = "parse";
-        notify(progress, result);
+        notify(next);
         auto read_options = options.preset.read;
         read_options.extension_hint = path_to_utf8(file.input.extension());
         auto parsed = read(input.bytes, read_options);
         file.diagnostics = std::move(parsed.diagnostics);
         file.channels_read = parsed.data.traces.size();
         if (has_errors(file.diagnostics)) {
-            file.state = BatchFileState::Failed;
-            summarize(result);
-            notify(progress, result);
+            fail(next);
             continue;
         }
 
@@ -136,15 +119,13 @@ BatchResult convert_batch(const BatchOptions& options, const BatchProgress& prog
         const auto channels =
             detail::select_channels(parsed.data, options.preset.selection, source, file.diagnostics);
         if (has_errors(file.diagnostics)) {
-            file.state = BatchFileState::Failed;
-            summarize(result);
-            notify(progress, result);
+            fail(next);
             continue;
         }
         file.channels_selected = channels.size();
 
         file.stage = "plan";
-        notify(progress, result);
+        notify(next);
         ExportOptions export_options;
         export_options.writer = options.preset.write;
         export_options.output = options.output_directory;
@@ -152,19 +133,15 @@ BatchResult convert_batch(const BatchOptions& options, const BatchProgress& prog
         export_options.overwrite = options.overwrite;
         auto plan = detail::plan_outputs(parsed.data, file.input, export_options, file.diagnostics);
         if (!plan) {
-            file.state = BatchFileState::Failed;
-            summarize(result);
-            notify(progress, result);
+            fail(next);
             continue;
         }
 
         file.stage = "check";
-        notify(progress, result);
+        notify(next);
         if (!detail::validate_targets(*plan, originals, options.overwrite, reserved, file.diagnostics,
                                       "target refers to a source file of this batch")) {
-            file.state = BatchFileState::Failed;
-            summarize(result);
-            notify(progress, result);
+            fail(next);
             continue;
         }
         file.written = detail::publish_outputs(parsed.data, *plan, options.preset.write, options.overwrite,
@@ -176,17 +153,36 @@ BatchResult convert_batch(const BatchOptions& options, const BatchProgress& prog
         file.state = has_errors(file.diagnostics)
                          ? (file.written.empty() ? BatchFileState::Failed : BatchFileState::Partial)
                          : BatchFileState::Succeeded;
-        summarize(result);
-        notify(progress, result);
+        switch (file.state) {
+        case BatchFileState::Failed: ++result.summary.failed; break;
+        case BatchFileState::Partial: ++result.summary.partial; break;
+        case BatchFileState::Succeeded: ++result.summary.succeeded; break;
+        default: break;
+        }
+        result.summary.files_written += file.written.size();
+        notify(next);
     }
 
-    if (next < result.files.size()) {
-        for (; next < result.files.size(); ++next)
-            result.files[next].state = BatchFileState::Cancelled;
+    for (; next < result.files.size(); ++next) {
+        result.files[next].state = BatchFileState::Cancelled;
+        ++result.summary.cancelled;
+        if (file_progress)
+            file_progress(next, result.files[next], result.summary);
     }
-    summarize(result);
-    notify(progress, result);
+    if (progress)
+        progress(result);
     return result;
+}
+
+} // namespace
+
+BatchResult convert_batch(const BatchOptions& options, const BatchProgress& progress, const BatchStop& stop) {
+    return run_batch(options, progress, {}, stop);
+}
+
+BatchResult detail::convert_batch_with_updates(const BatchOptions& options,
+                                              const BatchFileProgress& progress, const BatchStop& stop) {
+    return run_batch(options, {}, progress, stop);
 }
 
 } // namespace gmtools

@@ -49,7 +49,8 @@ private:
     void update_selection_mode();
     void start();
     void request_stop();
-    void show_progress(const BatchResult& result);
+    void show_file_progress(std::size_t index, BatchFileState state, std::size_t written,
+                            const QString& failure, std::size_t done);
     void finished(const BatchResult& result);
     void set_running(bool running);
     void refresh_ready();
@@ -59,8 +60,6 @@ private:
     bool running_{};
     bool writer_touched_{};
     std::shared_ptr<std::atomic<bool>> stop_flag_;
-    std::vector<BatchFileState> states_;
-    std::vector<BatchFileState> shown_states_;
 
     QTableWidget* table_{};
     QComboBox* preset_{};

@@ -247,8 +247,9 @@ Diagnostics apply_overrides(Trace& trace, const Overrides& user) {
     if ((unit == Unit::Counts || quantity == Quantity::Counts) && has_physical_samples(trace))
         detail::error(diagnostics, "override", "physical waveform samples cannot be reinterpreted as raw counts");
     const bool from_counts = trace.quantity == Quantity::Counts || trace.unit == Unit::Counts ||
-        original_counts("source.original_quantity") || original_counts("source.original_unit") ||
-        (!calibrated_history && (original_counts("history.original_quantity") || original_counts("history.original_unit")));
+        (!calibrated_history &&
+         (original_counts("source.original_quantity") || original_counts("source.original_unit") ||
+          original_counts("history.original_quantity") || original_counts("history.original_unit")));
     if (from_counts &&
         (quantity == Quantity::Acceleration || quantity == Quantity::Velocity ||
          quantity == Quantity::Displacement || unit_factor(unit, unit).has_value()) &&

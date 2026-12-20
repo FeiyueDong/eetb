@@ -11,6 +11,9 @@ namespace gmtools::detail {
 using Reader = ReadResult (*)(std::span<const std::byte>, FormatId, const TextParseOptions&);
 using Writer = WriteResult (*)(const Trace&, const WriteOptions&);
 using Detector = bool (*)(std::span<const std::byte>);
+using BatchFileProgress = std::function<void(std::size_t, const BatchFileResult&, const BatchSummary&)>;
+BatchResult convert_batch_with_updates(const BatchOptions& options, const BatchFileProgress& progress,
+                                       const BatchStop& stop);
 enum class TextSampleKind { FloatingPoint, IntegerCounts };
 
 std::string_view trim(std::string_view value);
@@ -70,6 +73,21 @@ struct OutputPlan {
 
 std::optional<OutputPlan> plan_outputs(const FileData& data, const std::filesystem::path& input,
                                        const ExportOptions& options, Diagnostics& diagnostics);
+std::optional<OutputPlan> plan_outputs(std::span<const std::string_view> trace_names,
+                                       const std::filesystem::path& input, const ExportOptions& options,
+                                       Diagnostics& diagnostics);
+
+struct OutputArtifact {
+    std::filesystem::path target;
+    std::function<WriteResult()> encode;
+    std::size_t channel{};
+};
+
+std::vector<std::filesystem::path> publish_artifacts(
+    std::span<const OutputArtifact> artifacts, bool overwrite, Diagnostics& diagnostics,
+    std::span<const std::filesystem::path> protected_paths,
+    std::span<const std::filesystem::path> reserved = {}, std::string* stage = nullptr,
+    std::string_view protected_reason = "target refers to the input file");
 
 // 1-based indices selected by a preset/CLI rule. An empty result is always an
 // error: "all channels" is expressed as ChannelSelectionMode::All, never as an

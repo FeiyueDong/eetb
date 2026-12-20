@@ -152,6 +152,10 @@ ResponseSpectrum calculate_response_spectrum(const Trace& trace, const ResponseS
         double sv = 0.0;
         double sa = 0.0;
         for (std::size_t i = 0; i + 1 < acceleration.size(); ++i) {
+            if ((i % 4096) == 0 && options.stop && options.stop()) {
+                detail::error(diagnostics, trace.name, "the response spectrum calculation was cancelled");
+                return result;
+            }
             state = coefficients_for_period.transition * state +
                 coefficients_for_period.from_previous * acceleration[i] +
                 coefficients_for_period.from_next * acceleration[i + 1];

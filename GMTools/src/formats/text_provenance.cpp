@@ -40,9 +40,38 @@ double recorded_factor(const Metadata& attrs, const char* key) {
         invalid(key);
     return *value;
 }
+void validate_state(const Json& state) {
+    const auto quantity = quantity_from_name(string_field(state, "quantity"));
+    const auto unit = checked_unit(state, "unit");
+    if (!quantity || !compatible(*quantity, unit) || !state.contains("samples") ||
+        !state.at("samples").is_number_unsigned() || state.at("samples") == 0)
+        invalid("invalid processing state");
+    if (state.contains("dt") && (!state.at("dt").is_number() || !positive(state.at("dt").get<double>())))
+        invalid("invalid processing sampling interval");
+    if (state.contains("relative_start") && (!state.at("relative_start").is_number() ||
+                                             !std::isfinite(state.at("relative_start").get<double>())))
+        invalid("invalid processing relative start");
+    if (state.contains("start_utc") && !parse_utc(string_field(state, "start_utc")))
+        invalid("invalid processing UTC start");
+}
 } // namespace
 
-void read_text_provenance(const Json& p, Trace& trace) {
+Json recorded_provenance(const Trace& trace) {
+    for (const auto* key : {"history.steps", "history.processing.steps"}) {
+        const auto found = trace.attributes.find(key);
+        if (found == trace.attributes.end())
+            continue;
+        auto events = Json::parse(found->second);
+        if (!events.is_array())
+            invalid("stored history must be an array");
+        for (const auto& event : events)
+            string_field(event, "type");
+        return events;
+    }
+    return Json::array();
+}
+
+void read_text_provenance(const Json& p, Trace& trace, Diagnostics& diagnostics) {
     if (!p.is_object())
         invalid("expected an object");
     auto& attrs = trace.attributes;
@@ -65,9 +94,16 @@ void read_text_provenance(const Json& p, Trace& trace) {
     const auto steps = p.value("steps", Json::array());
     if (!steps.is_array())
         invalid("steps must be an array");
-    Json known = Json::array();
+    Json processing = Json::array();
+    bool has_unknown = false;
+    const Json* prior_output = nullptr;
+    std::size_t prior_index = 0;
     for (const auto& step : steps) {
         const auto& type = string_field(step, "type");
+        if (type != "processing") {
+            prior_output = nullptr;
+            prior_index = 0;
+        }
         if (type == "calibration") {
             const auto& source = string_field(step, "source");
             const auto unit = checked_unit(step, "unit");
@@ -77,56 +113,65 @@ void read_text_provenance(const Json& p, Trace& trace) {
                 attrs.contains("history.calibration.source") || attrs.contains("history.last_conversion_unit"))
                 invalid("invalid or repeated calibration");
             const auto factor = checked_factor(step);
-            known.push_back({{"type", type}, {"source", source}, {"factor", factor}, {"unit", name(unit)}});
             attrs["history.calibration.source"] = source;
             attrs["history.calibration.factor"] = number(factor);
             attrs["history.calibration.unit"] = name(unit);
         } else if (type == "scale") {
             const auto factor = checked_factor(step);
-            known.push_back({{"type", type}, {"factor", factor}});
             attrs["history.last_numeric_factor"] = number(factor);
-        } else if (type == "processing" || type == "archive") {
-            // Processing events are facts about a derived result. They are kept
-            // verbatim so a later export cannot lose or reapply them.
-            known.push_back(step);
-            if (type == "archive") {
-                // An archived calibration documents how a counts record became a
-                // physical one. It is history, not a live transformation: the
-                // stored samples are already physical and must not be scaled again.
-                const auto archived = [&step](const char* key) -> std::string {
-                    const auto field = step.find(key);
-                    return field != step.end() && field->is_string() ? field->get<std::string>() : std::string{};
-                };
-                const std::string source = archived("calibration_source");
-                const std::string factor = archived("calibration_factor");
-                const std::string unit = archived("calibration_unit");
-                if (!source.empty())
-                    attrs["history.calibration.source"] = source;
-                if (!factor.empty())
-                    attrs["history.calibration.factor"] = factor;
-                if (!unit.empty())
-                    attrs["history.calibration.unit"] = unit;
-                const std::string scale = archived("numeric_factor");
-                if (!scale.empty())
-                    attrs["history.last_numeric_factor"] = scale;
+        } else if (type == "processing") {
+            if (trim(string_field(step, "operation")).empty() || trim(string_field(step, "implementation")).empty() ||
+                !step.contains("parameters") || !step.at("parameters").is_object() ||
+                !step.contains("input") || !step.contains("output"))
+                invalid("invalid processing event");
+            validate_state(step.at("input"));
+            validate_state(step.at("output"));
+            if (step.contains("step_index")) {
+                const auto& index = step.at("step_index");
+                if (!index.is_number_unsigned() || index == 0)
+                    invalid("invalid processing step index");
+                const auto current = index.get<std::size_t>();
+                if (prior_output && current != 1 &&
+                    (current - 1 != prior_index || *prior_output != step.at("input")))
+                    invalid("processing steps disagree on their shared state");
+                prior_index = current;
+                prior_output = &step.at("output");
+            } else {
+                prior_output = nullptr;
+                prior_index = 0;
             }
-            if (type == "processing") {
-                Json history = attrs.contains("history.processing.steps")
-                                   ? Json::parse(attrs.at("history.processing.steps"))
-                                   : Json::array();
-                if (!history.is_array())
-                    history = Json::array();
-                if (std::find(history.begin(), history.end(), step) == history.end())
-                    history.push_back(step);
-                attrs["history.processing.steps"] = history.dump();
+            processing.push_back(step);
+        } else if (type == "archive") {
+            const auto quantity = quantity_from_name(string_field(step, "input_quantity"));
+            if (!quantity || !compatible(*quantity, checked_unit(step, "input_unit")))
+                invalid("invalid archive input labels");
+            if (step.contains("calibration_source") || step.contains("calibration_unit") ||
+                step.contains("calibration_factor")) {
+                const auto& source = string_field(step, "calibration_source");
+                const auto unit = checked_unit(step, "calibration_unit");
+                const auto factor = parse_number(string_field(step, "calibration_factor"));
+                if (trim(source).empty() || !unit_factor(unit, unit) || !factor || !*factor ||
+                    attrs.contains("history.calibration.source"))
+                    invalid("invalid or repeated archived calibration");
+                attrs["history.calibration.source"] = source;
+                attrs["history.calibration.factor"] = number(*factor);
+                attrs["history.calibration.unit"] = name(unit);
             }
+            if (step.contains("numeric_factor")) {
+                const auto scale = parse_number(string_field(step, "numeric_factor"));
+                if (!scale || !*scale)
+                    invalid("invalid archived scale");
+                attrs["history.last_numeric_factor"] = number(*scale);
+            }
+            processing.push_back(step);
         } else if (type == "unit_conversion") {
             const auto from = checked_unit(step, "from");
             const auto to = checked_unit(step, "to");
             if (!unit_factor(from, to) || (origin == Quantity::Counts && !attrs.contains("history.calibration.source")))
                 invalid("incompatible conversion units");
-            known.push_back({{"type", type}, {"from", name(from)}, {"to", name(to)}});
             attrs["history.last_conversion_unit"] = name(to);
+        } else {
+            has_unknown = true;
         }
     }
     const auto current = trace.quantity == Quantity::Unknown ? quantity_for(trace.unit) : trace.quantity;
@@ -136,14 +181,17 @@ void read_text_provenance(const Json& p, Trace& trace) {
     if (origin == Quantity::Counts && current != Quantity::Counts && current != Quantity::Unknown &&
         !attrs.contains("history.calibration.source"))
         invalid("stored physical samples with a counts origin require a calibration step");
-    if (!known.empty())
-        attrs["history.steps"] = known.dump();
+    if (!steps.empty())
+        attrs["history.steps"] = steps.dump();
+    if (!processing.empty())
+        attrs["history.processing.steps"] = processing.dump();
+    if (has_unknown)
+        warn(diagnostics, "text", "unknown provenance events were retained without interpretation");
 }
 
-void write_text_provenance(Json& header, const Trace& trace) {
+Json provenance_events(const Trace& trace) {
     const auto& attrs = trace.attributes;
-    Json p = Json::object();
-    Json steps = attrs.contains("history.steps") ? Json::parse(attrs.at("history.steps")) : Json::array();
+    Json steps = recorded_provenance(trace);
     // Only live attributes describe operations on this import/export. Previous steps are already in order.
     if (attrs.contains("calibration.applied_unit"))
         steps.push_back({{"type", "calibration"}, {"source", attrs.at("calibration.source")},
@@ -152,19 +200,13 @@ void write_text_provenance(Json& header, const Trace& trace) {
         steps.push_back({{"type", "scale"}, {"factor", recorded_factor(attrs, "text.numeric_factor")}});
     if (attrs.contains("output.converted_from"))
         steps.push_back({{"type", "unit_conversion"}, {"from", attrs.at("output.converted_from")}, {"to", name(trace.unit)}});
-    // Processing events live in their own log; append the ones not yet copied
-    // into the ordered step list so a round trip never duplicates them.
-    if (const auto found = attrs.find("history.processing.steps"); found != attrs.end()) {
-        const Json processing = Json::parse(found->second, nullptr, false);
-        if (processing.is_array()) {
-            for (const Json& event : processing) {
-                if (!event.is_object())
-                    continue;
-                if (std::find(steps.begin(), steps.end(), event) == steps.end())
-                    steps.push_back(event);
-            }
-        }
-    }
+    return steps;
+}
+
+void write_text_provenance(Json& header, const Trace& trace) {
+    const auto& attrs = trace.attributes;
+    Json p = Json::object();
+    Json steps = provenance_events(trace);
     if (!steps.empty())
         p["steps"] = std::move(steps);
 

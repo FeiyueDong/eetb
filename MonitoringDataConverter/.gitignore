@@ -1,0 +1,7 @@
+/build/
+/.xmake/
+/.xmake-global/
+/dist/
+/.smoke-config/
+/resource/data/
+*.tmp

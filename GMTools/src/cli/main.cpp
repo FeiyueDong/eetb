@@ -1,4 +1,5 @@
 #include "core/detail.hpp"
+#include "processing/result_io.hpp"
 #include "gmtools/analysis.hpp"
 #include "gmtools/gmtools.hpp"
 #include "gmtools/processing.hpp"
@@ -80,7 +81,9 @@ void usage(std::ostream& out) {
            "  --damping RATIO  --period-min SECONDS  --period-max SECONDS  --period-step SECONDS\n"
            "  stats and intensity print JSON; spectra require -o PATH for an analysis CSV.\n"
            "Processing options:\n"
-           "  --recipe FILE  apply a processing recipe JSON; --save-recipe FILE writes the inline steps\n"
+           "  --recipe FILE  apply a processing recipe JSON; --save-recipe FILE writes the effective recipe\n"
+           "  --processing-report FILE  write an execution report with source channels and step history\n"
+           "  --history-sidecar  write a processing history JSON beside each waveform output\n"
            "  --crop-time START:END (seconds) | --crop-samples FIRST:LAST (1-based)  --detrend 0|1\n"
            "  (--remove-mean is a migration alias for --detrend 0)\n"
            "  --filter-mode lowpass|highpass|bandpass|bandstop  --filter-order 1..4  --filter-causal\n"
@@ -513,6 +516,8 @@ Command parse(const Args& args, Action action) {
             throw std::invalid_argument("process requires --recipe FILE or at least one step");
         if (command.output.output.empty() != (command.output.writer.format == FormatId::Auto))
             throw std::invalid_argument("process requires --to FORMAT together with --output PATH");
+        if (command.history_sidecar && command.output.writer.format == FormatId::Auto)
+            throw std::invalid_argument("--history-sidecar requires waveform output");
         if (seen.contains("--select-quantity") || seen.contains("--select-all"))
             throw std::invalid_argument("process does not accept --select-quantity or --select-all");
         if (command.selection && command.selection->mode != ChannelSelectionMode::All)
@@ -776,30 +781,24 @@ int run_batch(Command& command) {
     batch.output_directory = command.output.output;
     batch.overwrite = command.output.overwrite;
 
-    std::set<std::size_t> printed;
-    const auto progress = [&](const BatchResult& result) {
-        for (std::size_t i = 0; i < result.files.size(); ++i) {
-            const auto& file = result.files[i];
-            if (file.state == BatchFileState::Pending || file.state == BatchFileState::Running ||
-                printed.contains(i))
-                continue;
-            printed.insert(i);
-            std::cout << path_to_utf8(file.input) << ": " << name(file.state);
-            if (!file.written.empty())
-                std::cout << ", " << file.written.size() << " file(s) written";
-            if (file.state != BatchFileState::Succeeded) {
-                const auto failure = std::ranges::find_if(file.diagnostics, [](const Diagnostic& diagnostic) {
-                    return diagnostic.severity == Severity::Error;
-                });
-                if (failure != file.diagnostics.end())
-                    std::cout << " (" << failure->message << ')';
-            }
-            std::cout << '\n';
-            for (const auto& diagnostic : file.diagnostics)
-                std::cerr << path_to_utf8(file.input) << ": " << describe(diagnostic) << '\n';
+    const auto progress = [](std::size_t, const BatchFileResult& file, const BatchSummary&) {
+        if (file.state == BatchFileState::Pending || file.state == BatchFileState::Running)
+            return;
+        std::cout << path_to_utf8(file.input) << ": " << name(file.state);
+        if (!file.written.empty())
+            std::cout << ", " << file.written.size() << " file(s) written";
+        if (file.state != BatchFileState::Succeeded) {
+            const auto failure = std::ranges::find_if(file.diagnostics, [](const Diagnostic& diagnostic) {
+                return diagnostic.severity == Severity::Error;
+            });
+            if (failure != file.diagnostics.end())
+                std::cout << " (" << failure->message << ')';
         }
+        std::cout << '\n';
+        for (const auto& diagnostic : file.diagnostics)
+            std::cerr << path_to_utf8(file.input) << ": " << describe(diagnostic) << '\n';
     };
-    const auto result = convert_batch(batch, progress, [] { return stop_requested.load(); });
+    const auto result = detail::convert_batch_with_updates(batch, progress, [] { return stop_requested.load(); });
     for (const auto& diagnostic : result.diagnostics)
         std::cerr << "gmtools: " << describe(diagnostic) << '\n';
     if (has_errors(result.diagnostics))
@@ -890,49 +889,6 @@ int run_analyze(Command& command, const FileData& data, const std::filesystem::p
 }
 
 
-namespace {
-
-std::string processing_steps_text(const ProcessingTrace& trace) {
-    const auto found = trace.trace.attributes.find("history.processing.steps");
-    if (found == trace.trace.attributes.end())
-        return "[]";
-    const auto parsed = nlohmann::json::parse(found->second, nullptr, false);
-    return parsed.is_discarded() ? std::string{"[]"} : parsed.dump();
-}
-
-std::string processing_report_text(const ProcessingRecipe& recipe, const FileProcessingResult& result,
-                                   const std::filesystem::path& input) {
-    nlohmann::json report = nlohmann::json::object();
-    report["kind"] = "gmtools-processing-report";
-    report["schema_version"] = 1;
-    report["source"] = path_to_utf8(input);
-    const auto encoded = nlohmann::json::parse(encode_processing_recipe(recipe), nullptr, false);
-    report["recipe"] = encoded.is_discarded() ? nlohmann::json::object() : encoded;
-    report["channels"] = nlohmann::json::array();
-    for (const ProcessingTrace& trace : result.traces) {
-        nlohmann::json item = nlohmann::json::object();
-        item["source_channel"] = trace.source_channel;
-        item["name"] = trace.trace.name;
-        item["samples"] = trace.trace.samples.size();
-        if (trace.trace.dt_seconds)
-            item["dt"] = *trace.trace.dt_seconds;
-        item["quantity"] = name(trace.trace.quantity);
-        item["unit"] = name(trace.trace.unit);
-        if (trace.elapsed_offset_seconds)
-            item["elapsed_offset"] = *trace.elapsed_offset_seconds;
-        if (trace.sample_offset)
-            item["sample_offset"] = *trace.sample_offset;
-        if (trace.resample_end_shift_seconds)
-            item["resample_end_shift"] = *trace.resample_end_shift_seconds;
-        item["steps"] = nlohmann::json::parse(processing_steps_text(trace), nullptr, false);
-        item["diagnostics"] = nlohmann::json::array();
-        report["channels"].push_back(std::move(item));
-    }
-    return report.dump(2) + "\n";
-}
-
-}  // namespace
-
 int run_process(Command& command, const FileData& data, const std::filesystem::path& input) {
     ProcessingRecipe recipe;
     if (command.processing_recipe) {
@@ -945,15 +901,6 @@ int run_process(Command& command, const FileData& data, const std::filesystem::p
         recipe.name = "inline";
         recipe.operations = command.operations;
     }
-    if (command.save_recipe) {
-        const auto saved =
-            save_processing_recipe(*command.save_recipe, recipe, command.output.overwrite, input);
-        print_diagnostics(saved, *command.save_recipe);
-        if (has_errors(saved))
-            return 1;
-        std::cerr << "saved the processing recipe to " << path_to_utf8(*command.save_recipe) << '\n';
-    }
-
     std::vector<std::size_t> channels;
     if (command.read.selected_channel)
         channels = {*command.read.selected_channel};
@@ -967,12 +914,13 @@ int run_process(Command& command, const FileData& data, const std::filesystem::p
     request.recipe = recipe;
     request.channels = channels;
     request.stop = [] { return stop_requested.load(); };
+    request.include_file_data = false;
     const FileProcessingResult result = process_file(data, request);
     for (const auto& diagnostic : result.diagnostics)
         std::cerr << path_to_utf8(input) << ": " << describe(diagnostic) << '\n';
     if (result.state == ProcessingState::Cancelled)
         return stop_requested.load() ? 130 : 1;
-    if (result.state != ProcessingState::Succeeded || !result.data)
+    if (result.state != ProcessingState::Succeeded)
         return 1;
 
     for (const ProcessingTrace& trace : result.traces) {
@@ -984,51 +932,33 @@ int run_process(Command& command, const FileData& data, const std::filesystem::p
         std::cerr << '\n';
     }
 
-    Diagnostics extra;
-    if (command.processing_report) {
-        const std::string text = processing_report_text(recipe, result, input);
-        detail::save_text_file(*command.processing_report, text, command.output.overwrite, input, extra);
-        print_diagnostics(extra, *command.processing_report);
-        if (has_errors(extra))
-            return 1;
-    }
-
+    detail::ProcessingExportOptions export_options;
+    export_options.recipe_path = command.save_recipe;
+    export_options.report_path = command.processing_report;
+    export_options.overwrite = command.output.overwrite;
+    export_options.history_sidecar = command.history_sidecar;
     if (command.output.writer.format != FormatId::Auto) {
-        ExportOptions options = command.output;
-        options.channels.clear();
-        const auto exported = export_file(*result.data, input, options);
-        print_diagnostics(exported.diagnostics, input);
-        for (const auto& path : exported.written)
-            std::cout << path_to_utf8(path) << '\n';
-        if (has_errors(exported.diagnostics))
-            return 1;
-        if (command.history_sidecar) {
-            Diagnostics sidecar_diagnostics;
-            for (std::size_t index = 0; index < exported.written.size() && index < result.traces.size();
-                 ++index) {
-                const auto& trace = result.traces[index];
-                nlohmann::json sidecar = nlohmann::json::object();
-                sidecar["kind"] = "gmtools-processing-history";
-                sidecar["schema_version"] = 1;
-                sidecar["source"] = path_to_utf8(input);
-                sidecar["source_channel"] = trace.source_channel;
-                sidecar["output"] = path_to_utf8(exported.written[index]);
-                sidecar["recipe"] = recipe.name;
-                sidecar["steps"] = nlohmann::json::parse(processing_steps_text(trace), nullptr, false);
-                std::filesystem::path sidecar_path = exported.written[index];
-                sidecar_path += ".processing.json";
-                detail::save_text_file(sidecar_path, sidecar.dump(2) + "\n", command.output.overwrite, input,
-                                       sidecar_diagnostics);
-                if (!has_errors(sidecar_diagnostics))
-                    std::cerr << "wrote the processing history sidecar "
-                              << path_to_utf8(sidecar_path) << '\n';
-            }
-            print_diagnostics(sidecar_diagnostics, input);
-            if (has_errors(sidecar_diagnostics))
-                return 1;
-        }
-        return 0;
+        export_options.waveform = command.output;
+        export_options.waveform->channels.clear();
     }
+    std::vector<std::filesystem::path> configuration_inputs;
+    for (const auto& path : {command.processing_recipe, command.profile, command.preset})
+        if (path)
+            configuration_inputs.push_back(*path);
+    const auto exported = detail::export_processing_result(result, recipe, data, input, export_options,
+                                                           configuration_inputs);
+    print_diagnostics(exported.diagnostics, input);
+    for (const auto& path : exported.written) {
+        if (path == command.save_recipe || path == command.processing_report ||
+            path_to_utf8(path.filename()).ends_with(".processing.json"))
+            std::cerr << "wrote " << path_to_utf8(path) << '\n';
+        else
+            std::cout << path_to_utf8(path) << '\n';
+    }
+    if (has_errors(exported.diagnostics))
+        return 1;
+    if (export_options.waveform)
+        return 0;
 
     nlohmann::json summary = nlohmann::json::object();
     summary["recipe"] = recipe.name;

@@ -31,6 +31,9 @@ public:
     // The dialog owns a snapshot of the record so that later edits or a new
     // import in the main window cannot change what is being analysed.
     AnalysisDialog(FileData data, std::filesystem::path source, std::size_t channel, QWidget* parent = nullptr);
+    AnalysisDialog(std::shared_ptr<const FileData> data, std::filesystem::path source,
+                   std::size_t channel, QWidget* parent = nullptr);
+    AnalysisDialog(std::shared_ptr<const Trace> processed, std::filesystem::path source, QWidget* parent = nullptr);
 
 protected:
     void reject() override;
@@ -38,6 +41,8 @@ protected:
 private:
     enum class Tab { Time, Spectrum, Response, Parameters };
 
+    AnalysisDialog(std::vector<std::shared_ptr<const Trace>> traces, std::filesystem::path source,
+                   std::size_t channel, QWidget* parent);
     void build_ui();
     void populate_channels(std::size_t channel);
     const Trace& trace() const;
@@ -61,7 +66,7 @@ private:
     void update_headings();
     Tab current_tab() const;
 
-    FileData data_;
+    std::vector<std::shared_ptr<const Trace>> traces_;
     std::filesystem::path source_;
     std::size_t channel_{};
     std::shared_ptr<std::atomic<bool>> cancel_;

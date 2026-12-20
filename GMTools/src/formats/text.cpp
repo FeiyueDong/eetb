@@ -445,8 +445,13 @@ ReadResult read_text(std::span<const std::byte> bytes, FormatId format, const Te
             trace.unit = *unit;
             trace.quantity = *quantity;
             trace.attributes.clear();
+            if (meta.value("relative_start_from_samples", false)) {
+                if (!trace.relative_start_seconds)
+                    throw std::runtime_error("a derived relative start needs a relative time value");
+                trace.attributes["processing.derived_relative_start"] = "true";
+            }
             if (meta.contains("provenance"))
-                read_text_provenance(meta.at("provenance"), trace);
+                read_text_provenance(meta.at("provenance"), trace, result.diagnostics);
             for (const auto* key :
                  {"station.network", "station.code", "station.location", "channel.code", "channel.source_id"})
                 if (meta.contains(key))
@@ -659,8 +664,11 @@ WriteResult write_text(const Trace& trace, const WriteOptions& options) {
                                {"time_basis", timed ? "elapsed" : "values"}};
         if (trace.dt_seconds)
             meta["dt"] = *trace.dt_seconds;
-        if (trace.relative_start_seconds)
+        if (trace.relative_start_seconds) {
             meta["relative_start"] = *trace.relative_start_seconds;
+            if (trace.attributes.contains("processing.derived_relative_start"))
+                meta["relative_start_from_samples"] = true;
+        }
         if (trace.start_time)
             meta["start_utc"] = timestamp(*trace.start_time);
         for (const auto* key :

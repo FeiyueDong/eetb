@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace gmtools::detail {
@@ -79,40 +80,6 @@ void bilinear(const std::vector<double>& numerator, const std::vector<double>& d
     }
 }
 
-bool solve_linear(std::vector<std::vector<double>> matrix, std::vector<double> rhs, std::vector<double>& solution) {
-    const std::size_t n = rhs.size();
-    for (std::size_t column = 0; column < n; ++column) {
-        std::size_t pivot = column;
-        for (std::size_t row = column + 1; row < n; ++row)
-            if (std::abs(matrix[row][column]) > std::abs(matrix[pivot][column]))
-                pivot = row;
-        if (!(std::abs(matrix[pivot][column]) > 1e-300) || !std::isfinite(matrix[pivot][column]))
-            return false;
-        std::swap(matrix[column], matrix[pivot]);
-        std::swap(rhs[column], rhs[pivot]);
-        for (std::size_t row = column + 1; row < n; ++row) {
-            const double factor = matrix[row][column] / matrix[column][column];
-            if (!std::isfinite(factor))
-                return false;
-            for (std::size_t k = column; k < n; ++k)
-                matrix[row][k] -= factor * matrix[column][k];
-            rhs[row] -= factor * rhs[column];
-        }
-    }
-    solution.assign(n, 0.0);
-    for (std::size_t index = n; index-- > 0;) {
-        double value = rhs[index];
-        for (std::size_t k = index + 1; k < n; ++k)
-            value -= matrix[index][k] * solution[k];
-        if (!(std::abs(matrix[index][index]) > 0.0))
-            return false;
-        solution[index] = value / matrix[index][index];
-        if (!std::isfinite(solution[index]))
-            return false;
-    }
-    return true;
-}
-
 // Steady-state state vector for a constant unit input (SciPy's lfilter_zi), so
 // the padded forward pass starts without a step transient.
 std::vector<double> initial_state(const std::vector<double>& b, const std::vector<double>& a) {
@@ -129,9 +96,15 @@ std::vector<double> initial_state(const std::vector<double>& b, const std::vecto
     for (std::size_t k = 0; k <= order; ++k)
         numerator_sum += coefficient(b, k);
     double denominator_sum = 0.0;
-    for (std::size_t k = 0; k <= order; ++k)
-        denominator_sum += coefficient(a, k);
-    if (!(std::abs(denominator_sum) > 0.0) || !std::isfinite(denominator_sum) || !std::isfinite(numerator_sum))
+    double denominator_norm = 0.0;
+    for (const auto value : a) {
+        denominator_sum += value;
+        denominator_norm += std::abs(value);
+    }
+    // Near cancellation at DC cannot establish a reliable steady state in this
+    // coefficient representation.
+    if (!(std::abs(denominator_sum) > std::numeric_limits<double>::epsilon() * denominator_norm) ||
+        !std::isfinite(numerator_sum))
         return {};
     const double steady = numerator_sum / denominator_sum;
     std::vector<double> state(order, 0.0);
@@ -321,7 +294,7 @@ bool filter_signal(std::vector<double>& samples, const FilterCoefficients& coeff
     if (samples.size() <= padding)
         return false;
     const std::vector<double> state = initial_state(b, a);
-    if (!state.empty() && !std::isfinite(state[0]))
+    if (state.size() != std::max(b.size(), a.size()) - 1)
         return false;
 
     std::vector<double> forward;

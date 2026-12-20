@@ -1,6 +1,7 @@
 #include "batch_dialog.hpp"
 
 #include "background_task.hpp"
+#include "core/detail.hpp"
 #include "export_options.hpp"
 #include "preset_dialog.hpp"
 #include "preset_store.hpp"
@@ -572,8 +573,6 @@ void BatchDialog::start() {
         return;
 
     stop_flag_ = std::make_shared<std::atomic<bool>>(false);
-    states_.assign(inputs_.size(), BatchFileState::Pending);
-    shown_states_.assign(inputs_.size(), BatchFileState::Pending);
     for (int row = 0; row < table_->rowCount(); ++row) {
         table_->item(row, 1)->setText(state_text(BatchFileState::Pending));
         table_->item(row, 2)->setText(QString{});
@@ -587,18 +586,26 @@ void BatchDialog::start() {
     set_running(true);
 
     QPointer<BatchDialog> self(this);
-    auto progress = [self](const BatchResult& snapshot) {
-        auto copy = std::make_shared<BatchResult>(snapshot);
-        if (!self)
-            return;
-        QMetaObject::invokeMethod(
-            self.data(), [self, copy] { if (self) self->show_progress(*copy); },
-            Qt::QueuedConnection);
+    const auto stop = stop_flag_;
+    auto progress = [self, stop, receiver = QCoreApplication::instance(), active = std::optional<std::size_t>{}]
+                    (std::size_t index, const BatchFileResult& file, const BatchSummary& summary) mutable {
+        if (file.state == BatchFileState::Running) {
+            if (active == index)
+                return;
+            active = index;
+        } else {
+            active.reset();
+        }
+        const auto done = summary.succeeded + summary.partial + summary.failed + summary.cancelled;
+        QMetaObject::invokeMethod(receiver, [self, stop, index, state = file.state, written = file.written.size(),
+                                             failure = failure_text(file), done] {
+            if (self && self->running_ && self->stop_flag_ == stop)
+                self->show_file_progress(index, state, written, failure, done);
+        }, Qt::QueuedConnection);
     };
-    auto stop = stop_flag_;
     run_background(this,
                    [options, progress, stop] {
-                       return convert_batch(options, progress, [stop] { return stop->load(); });
+                       return detail::convert_batch_with_updates(options, progress, [stop] { return stop->load(); });
                    },
                    [this, self](TaskResult<BatchResult> result) {
                        if (!self)
@@ -621,38 +628,32 @@ void BatchDialog::request_stop() {
     status_->setText(tr("Stopping after the current file…"));
 }
 
-void BatchDialog::show_progress(const BatchResult& result) {
-    std::size_t done = 0;
-    for (std::size_t i = 0; i < result.files.size() && i < static_cast<std::size_t>(table_->rowCount()); ++i) {
-        const auto& file = result.files[i];
-        const bool changed = i >= shown_states_.size() || shown_states_[i] != file.state;
-        states_[i] = file.state;
-        if (changed) {
-            if (i < shown_states_.size())
-                shown_states_[i] = file.state;
-            table_->item(static_cast<int>(i), 1)->setText(state_text(file.state));
-        }
-        const auto failure = failure_text(file);
-        if (changed && !failure.isEmpty())
-            table_->item(static_cast<int>(i), 2)->setText(failure);
-        else if (changed && !file.written.empty())
-            table_->item(static_cast<int>(i), 2)->setText(
-                tr("%1 file(s) written").arg(file.written.size()));
-        if (file.state != BatchFileState::Pending && file.state != BatchFileState::Running)
-            ++done;
-        else if (file.state == BatchFileState::Running)
-            status_->setText(tr("Converting %1 (%2/%3)…")
-                                 .arg(QDir::toNativeSeparators(QString::fromStdString(path_to_utf8(file.input))))
-                                 .arg(i + 1)
-                                 .arg(result.files.size()));
+void BatchDialog::show_file_progress(std::size_t index, BatchFileState state, std::size_t written,
+                                     const QString& failure, std::size_t done) {
+    if (index >= static_cast<std::size_t>(table_->rowCount()))
+        return;
+    const int row = static_cast<int>(index);
+    table_->item(row, 1)->setText(state_text(state));
+    if (!failure.isEmpty())
+        table_->item(row, 2)->setText(failure);
+    else if (written != 0)
+        table_->item(row, 2)->setText(tr("%1 file(s) written").arg(written));
+    if (state == BatchFileState::Running && !stop_flag_->load()) {
+        status_->setText(tr("Converting %1 (%2/%3)…")
+                             .arg(QDir::toNativeSeparators(as_text(path_to_utf8(inputs_[index]))))
+                             .arg(index + 1).arg(inputs_.size()));
     }
     progress_->setValue(static_cast<int>(done));
 }
 
 void BatchDialog::finished(const BatchResult& result) {
     set_running(false);
-    show_progress(result);
     const auto& summary = result.summary;
+    const auto done = summary.succeeded + summary.partial + summary.failed + summary.cancelled;
+    for (std::size_t index = 0; index < result.files.size(); ++index) {
+        const auto& file = result.files[index];
+        show_file_progress(index, file.state, file.written.size(), failure_text(file), done);
+    }
     if (has_errors(result.diagnostics)) {
         // A batch-level problem stopped the run before any file was read: report
         // it as "not started", not as a finished batch with zero failures.
