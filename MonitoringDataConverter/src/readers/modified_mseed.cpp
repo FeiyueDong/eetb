@@ -375,7 +375,10 @@ MseedHeader parse_mseed_header(std::span<const std::uint8_t> bytes) {
                                   (bytes[57] == 'N' || bytes[57] == 'E' || bytes[57] == 'Z') &&
                                   (bytes[58] == 'N' || bytes[58] == 'E' || bytes[58] == 'Z');
             const auto raw = be32(bytes.data() + 60);
-            if (order_ok && (raw >> 30) <= 3 && (raw & 0x3fffffffu) > 0) {
+            // 零灵敏度也可能是合法设备记录（物理量维度仍保留在高 2 位），
+            // 因此这里只要求原始组合字段非零、维度合法且通道顺序符合已
+            // 验证的设备特征；全零填充字节不会被识别为扩展。
+            if (order_ok && raw != 0 && (raw >> 30) <= 3) {
                 h.has_extension = true;
                 h.channel_order = fixed_string(bytes.data() + 56, 3);
                 h.extension_byte = bytes[59];
@@ -426,18 +429,27 @@ void assemble_mseed_channels(MonitorData &data, std::vector<MseedRecord> &record
                                              ? std::optional<double>(// 协议存储灵敏度 * 100
                                                    static_cast<double>(h.sensitivity) / 100.0)
                                              : std::nullopt;
-        const bool current_acceleration = h.has_extension && h.dimension == 3;
+        const Quantity current_quantity =
+            h.has_extension ? quantity_from_dimension(h.dimension).value_or(Quantity::Unknown)
+                            : Quantity::Unknown;
 
         if (it == lookup.end()) {
             ChannelData channel;
             channel.source_name = source_name.empty() ? ("通道 " + std::to_string(data.channels.size() + 1))
                                                       : source_name;
             channel.channel_code = h.channel;
-            if (const auto dir = direction_from_channel_code(h.channel)) channel.direction = *dir;
-            else add_warning(data.warnings, "通道 " + channel.source_name +
+            if (const auto dir = direction_from_channel_code(h.channel)) {
+                channel.direction = *dir;
+                channel.file_direction = *dir;
+            } else {
+                add_warning(data.warnings, "通道 " + channel.source_name +
                                               " 的方向无法自动确定，请手动映射");
+            }
+            channel.selected = true;
+            channel.file_selected = true;
             channel.sample_kind = SampleKind::Counts;
-            channel.quantity = current_acceleration ? Quantity::Acceleration : Quantity::Unknown;
+            channel.quantity = current_quantity;
+            channel.file_quantity = current_quantity;
             channel.file_sensitivity = current_sensitivity;
             channel.sensitivity = current_sensitivity;
             channel.sensitivity_origin = current_sensitivity ? "文件" : "";
@@ -448,10 +460,10 @@ void assemble_mseed_channels(MonitorData &data, std::vector<MseedRecord> &record
             if (!h.has_extension) {
                 add_warning(data.warnings, "通道 " + channel.source_name +
                                               " 未包含扩展的灵敏度/维度信息，需手动补充灵敏度");
-            } else if (!current_acceleration) {
+            } else if (current_quantity != Quantity::Acceleration) {
                 add_warning(data.warnings,
                             "通道 " + channel.source_name + " 的物理量为" +
-                                std::string(dimension_name(h.dimension)) + "，不按加速度换算");
+                                std::string(quantity_name(current_quantity)) + "，不按加速度换算");
             }
             if (!h.sample_rate) {
                 add_warning(data.warnings, "通道 " + channel.source_name +
@@ -475,8 +487,7 @@ void assemble_mseed_channels(MonitorData &data, std::vector<MseedRecord> &record
                                 std::abs(*channel.sample_rate - *h.sample_rate) <=
                                     1e-12 * std::max(*channel.sample_rate, *h.sample_rate));
         const bool same_sensitivity = channel.file_sensitivity == current_sensitivity;
-        const bool same_quantity =
-            (channel.quantity == Quantity::Acceleration) == current_acceleration;
+        const bool same_quantity = channel.file_quantity == current_quantity;
         const bool metadata_same = same_rate && same_sensitivity && same_quantity;
 
         bool continuous = false;

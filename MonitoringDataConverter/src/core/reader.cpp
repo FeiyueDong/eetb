@@ -122,7 +122,10 @@ MonitorData read_monitor_file(const std::filesystem::path &path, const ReadOptio
     if (data.channels.size() > 3) {
         add_warning(data.warnings, "文件解析到 " + std::to_string(data.channels.size()) +
                                        " 个通道（超过 3 个），请先在通道映射中明确选择目标通道后再导出");
-        for (auto &channel : data.channels) channel.selected = false;
+        for (auto &channel : data.channels) {
+            channel.selected = false;
+            channel.file_selected = false;
+        }
     }
 
     recompute_conversion(data, OutputUnit::Mps2);

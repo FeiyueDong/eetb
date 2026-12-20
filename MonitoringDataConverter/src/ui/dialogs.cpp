@@ -3,6 +3,8 @@
 #include <imgui.h>
 #include <nfd.h>
 
+#include <algorithm>
+
 namespace mdc::ui {
 namespace {
 const nfdu8filteritem_t kDataFilters[] = {
@@ -107,15 +109,24 @@ void draw_dialogs(App &app) {
         ImGui::OpenPopup(kPopup);
         app.error_modal_requested = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f), ImGuiCond_Appearing);
-    if (ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowSize(
+        ImVec2(std::min(display.x * 0.85f, 580.0f), std::min(display.y * 0.45f, 260.0f)),
+        ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(420.0f, 180.0f),
+                                        ImVec2(display.x * 0.92f, display.y * 0.75f));
+    if (ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        const float footer_height =
+            ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+        ImGui::BeginChild("##error_body", ImVec2(0.0f, -footer_height), false);
         ImGui::TextColored(ImVec4(0.85f, 0.28f, 0.22f, 1.0f), "%s",
                            app.error_title.empty() ? "发生错误" : app.error_title.c_str());
         ImGui::Separator();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 520.0f);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x);
         ImGui::TextUnformatted(app.error_message.c_str());
         ImGui::PopTextWrapPos();
-        ImGui::Spacing();
+        ImGui::EndChild();
+        ImGui::Separator();
         if (ImGui::Button("确定", ImVec2(120.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
             ImGui::IsKeyPressed(ImGuiKey_Escape)) {
             ImGui::CloseCurrentPopup();

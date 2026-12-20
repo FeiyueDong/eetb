@@ -123,6 +123,27 @@ std::string_view dimension_name(int dimension) {
     }
 }
 
+std::string_view quantity_name(Quantity quantity) {
+    switch (quantity) {
+        case Quantity::Acceleration: return "加速度";
+        case Quantity::Velocity: return "速度";
+        case Quantity::Displacement: return "位移";
+        case Quantity::Dimensionless: return "无量纲";
+        case Quantity::Unknown: return "未指定";
+    }
+    return "未指定";
+}
+
+std::optional<Quantity> quantity_from_dimension(int dimension) {
+    switch (dimension) {
+        case 0: return Quantity::Dimensionless;
+        case 1: return Quantity::Displacement;
+        case 2: return Quantity::Velocity;
+        case 3: return Quantity::Acceleration;
+        default: return std::nullopt;
+    }
+}
+
 std::string format_seconds(double seconds) {
     if (!std::isfinite(seconds)) return "未知";
     char buffer[64];

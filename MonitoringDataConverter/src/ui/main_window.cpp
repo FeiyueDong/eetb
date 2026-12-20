@@ -1,5 +1,8 @@
 #include "ui.hpp"
 
+#include "ui_helpers.hpp"
+#include "../core/time_format.hpp"
+
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include <implot.h>
@@ -9,7 +12,6 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,313 +27,97 @@ constexpr std::array<std::array<Direction, 3>, 6> kOrders = {{
     {Direction::UD, Direction::NS, Direction::EW},
 }};
 
-std::string format_rate(const std::optional<double> &rate) {
-    if (!rate) return "未提供";
-    return format_number(*rate, 9) + " Hz";
-}
-
 void invalidate_plot_caches(App &app) {
     for (auto &cache : app.plot.cache) cache = PlotCache{};
     app.plot.reset_y = true;
 }
 
-void draw_file_info(App &app) {
+void draw_truncated_text(const std::string &text, const std::string &tooltip) {
+    const float width = std::max(40.0f, ImGui::GetContentRegionAvail().x);
+    ImGui::BeginChild("##truncated_text", ImVec2(width, ImGui::GetTextLineHeight()), false,
+                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                          ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+    ImGui::TextUnformatted(text.c_str());
+    if (ImGui::IsItemHovered() || ImGui::IsWindowHovered()) ImGui::SetTooltip("%s", tooltip.c_str());
+    ImGui::EndChild();
+}
+
+void initialize_settings_draft(App &app) {
+    app.settings_draft = app.settings;
+    const auto text_of = [](const FormatDefaults &defaults) {
+        return defaults.fallback_sensitivity ? helpers::format_exact_number(*defaults.fallback_sensitivity)
+                                             : std::string{};
+    };
+    app.settings_dat_sensitivity_text = text_of(app.settings.dat);
+    app.settings_tdms_sensitivity_text = text_of(app.settings.tdms);
+    app.settings_mseed_sensitivity_text = text_of(app.settings.modified_mseed);
+}
+
+void draw_summary(App &app) {
     if (!app.data) {
         ImGui::TextUnformatted("尚未打开文件。支持 DAT、TDMS、Modified mSEED；将文件拖放到窗口也可以打开。");
         ImGui::TextDisabled("提示：文件格式按内容识别，不只看扩展名。");
-        if (!app.settings_warnings.empty()) {
-            ImGui::Separator();
-            ImGui::TextColored(ImVec4(0.75f, 0.45f, 0.1f, 1.0f), "配置提示：");
-            for (const auto &warning : app.settings_warnings) {
-                ImGui::Bullet();
-                ImGui::TextWrapped("%s", warning.c_str());
-            }
-        }
         return;
     }
-
     const auto &data = *app.data;
-    std::vector<const ChannelData *> selected;
-    for (const auto &channel : data.channels)
-        if (channel.selected) selected.push_back(&channel);
+    const auto summary = helpers::summarize_file(data, app.export_settings.unit);
+    const auto issues = current_data_issues(data);
 
-    std::string rate_text = "未选择通道";
-    std::string start_text = "未选择通道";
-    std::string count_text = "未选择通道";
-    std::string duration_text = "未选择通道";
-    std::string unit_text = "未选择通道";
-    if (!selected.empty()) {
-        double first_rate = -1.0;
-        bool rate_same = true;
-        bool rate_missing = false;
-        std::optional<TimePoint> first_start;
-        bool start_same = true;
-        std::size_t first_count = selected.front()->raw_samples.size();
-        bool count_same = true;
-        bool converted = selected.front()->converted;
-        bool converted_same = true;
-        for (const auto *channel : selected) {
-            if (!channel->sample_rate || *channel->sample_rate <= 0.0) {
-                rate_missing = true;
-                rate_same = false;
-            } else if (first_rate < 0.0) {
-                first_rate = *channel->sample_rate;
-                first_start = channel->start_time;
-            } else if (std::abs(*channel->sample_rate - first_rate) >
-                       1e-9 * std::max({1.0, std::abs(*channel->sample_rate), std::abs(first_rate)})) {
-                rate_same = false;
-            }
-            if (channel->start_time != first_start) {
-                if (channel->start_time.has_value() != first_start.has_value()) start_same = false;
-                else if (channel->start_time && first_start && *channel->start_time != *first_start)
-                    start_same = false;
-            }
-            if (channel->raw_samples.size() != first_count) count_same = false;
-            if (channel->converted != converted) converted_same = false;
-        }
-        if (rate_missing && first_rate < 0.0) rate_text = "未提供";
-        else if (!rate_same) rate_text = "不一致（详见通道信息）";
-        else rate_text = format_rate(first_rate);
-        if (start_same) start_text = first_start ? format_time(*first_start) : "未知";
-        else start_text = "未提供或不一致（详见通道信息）";
-        count_text = count_same ? std::to_string(first_count) : "不一致（详见通道信息）";
-        if (rate_same && !rate_missing && count_same && first_rate > 0.0) {
-            duration_text = format_seconds(static_cast<double>(first_count > 0 ? first_count - 1 : 0) /
-                                           first_rate) +
-                            " s（首末样本跨度）";
-        } else {
-            duration_text = "未提供或不一致";
-        }
-        if (!converted_same) unit_text = "部分通道未换算";
-        else if (converted) unit_text = std::string(output_unit_symbol(app.export_settings.unit));
-        else unit_text = "计数（未换算）";
-    }
+    const std::string filename = path_to_utf8(data.source.filename());
+    const std::string full_path = path_to_utf8(data.source);
+    draw_truncated_text(filename, full_path);
 
-    if (ImGui::BeginTable("##summary", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("项目", ImGuiTableColumnFlags_WidthFixed, 90.0f);
-        ImGui::TableSetupColumn("值", ImGuiTableColumnFlags_WidthStretch);
-        const auto row = [](const char *name, const std::string &value) {
-            ImGui::TableNextRow();
+    struct Item {
+        const char *label;
+        std::string value;
+    };
+    const std::vector<Item> items = {
+        {"格式", std::string(format_name(data.format))},
+        {"采样率", summary.rate},
+        {"通道", std::to_string(summary.selected_channels) + " / " +
+                     std::to_string(summary.total_channels)},
+        {"记录时长", summary.record_duration},
+        {"样本数", summary.sample_count},
+        {"单位", summary.unit},
+        {"起始时间", summary.start_time},
+    };
+    const float available_width = ImGui::GetContentRegionAvail().x;
+    const int columns = available_width >= 1080.0f ? 4 : (available_width >= 760.0f ? 3 : 2);
+    if (ImGui::BeginTable("##summary_compact", columns,
+                          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerV |
+                              ImGuiTableFlags_RowBg)) {
+        for (int i = 0; i < columns; ++i) ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (static_cast<int>(i % static_cast<std::size_t>(columns)) == 0) ImGui::TableNextRow();
             ImGui::TableNextColumn();
-            ImGui::TextUnformatted(name);
-            ImGui::TableNextColumn();
-            ImGui::TextWrapped("%s", value.c_str());
-        };
-        row("文件", path_to_utf8(data.source.filename()));
-        row("格式", std::string(format_name(data.format)) + " / " + data.format_detail);
-        row("通道数", std::to_string(data.channels.size()) + "（已选中 " +
-                         std::to_string(selected.size()) + "）");
-        row("采样率", rate_text);
-        row("起始时间", start_text);
-        row("样本数", count_text);
-        row("时长", duration_text);
-        row("单位", unit_text);
+            const std::string cell = std::string(items[i].label) + ": " + items[i].value;
+            ImGui::TextWrapped("%s", cell.c_str());
+        }
         ImGui::EndTable();
     }
 
-    if (ImGui::CollapsingHeader("通道信息", ImGuiTreeNodeFlags_DefaultOpen)) {
-        if (ImGui::BeginTable("##channels", 8,
-                              ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
-                                  ImGuiTableFlags_ScrollY,
-                              ImVec2(0, 132.0f))) {
-            ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("原始通道");
-            ImGui::TableSetupColumn("方向");
-            ImGui::TableSetupColumn("采样率");
-            ImGui::TableSetupColumn("起始时间");
-            ImGui::TableSetupColumn("样本数");
-            ImGui::TableSetupColumn("灵敏度 (count/(m/s²))");
-            ImGui::TableSetupColumn("来源");
-            ImGui::TableSetupColumn("状态");
-            ImGui::TableHeadersRow();
-            for (const auto &channel : data.channels) {
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(channel.source_name.c_str());
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(channel.direction == Direction::Unknown
-                                           ? "未指定"
-                                           : std::string(direction_name(channel.direction)).c_str());
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(format_rate(channel.sample_rate).c_str());
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(channel.start_time ? format_time(*channel.start_time).c_str()
-                                                          : "未知");
-                ImGui::TableNextColumn();
-                ImGui::Text("%zu", channel.raw_samples.size());
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(channel.sensitivity
-                                            ? format_number(*channel.sensitivity, 12).c_str()
-                                            : "缺失");
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(channel.sensitivity_origin.empty()
-                                            ? "-"
-                                            : channel.sensitivity_origin.c_str());
-                ImGui::TableNextColumn();
-                std::string status = "就绪";
-                ImVec4 color(0.2f, 0.55f, 0.3f, 1.0f);
-                if (!channel.selected) {
-                    status = "未选中";
-                    color = ImVec4(0.45f, 0.45f, 0.45f, 1.0f);
-                } else if (channel.direction == Direction::Unknown) {
-                    status = "待映射方向";
-                    color = ImVec4(0.8f, 0.45f, 0.1f, 1.0f);
-                } else if (!channel.converted) {
-                    status = "未换算";
-                    color = ImVec4(0.8f, 0.45f, 0.1f, 1.0f);
-                } else if (!channel.continuous) {
-                    status = "时间间断";
-                    color = ImVec4(0.8f, 0.45f, 0.1f, 1.0f);
-                }
-                ImGui::TextColored(color, "%s", status.c_str());
-            }
-            ImGui::EndTable();
-        }
-    }
+    ImGui::BeginDisabled(app.busy());
+    if (ImGui::Button("详细信息")) app.file_details_open = true;
+    ImGui::SameLine();
+    if (ImGui::Button("当前文件参数")) open_current_params_dialog(app);
+    ImGui::EndDisabled();
 
-    if (ImGui::CollapsingHeader("当前文件参数", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::SetNextItemWidth(150.0f);
-        if (unit_combo("显示/导出单位##current_unit", app.export_settings.unit)) {
-            app.recompute_current();
-        }
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(240.0f);
-        if (order_combo("通道顺序##current_order", app.export_settings.order)) {
-            invalidate_plot_caches(app);
-        }
-        ImGui::TextDisabled("灵敏度单位：count/(m/s²)。修改后来源标为“手动”，始终从原始计数重新换算。");
-
-        if (ImGui::BeginTable("##mapping", 6,
-                              ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
-                                  ImGuiTableFlags_ScrollY,
-                              ImVec2(0, 142.0f))) {
-            ImGui::TableSetupScrollFreeze(0, 1);
-            ImGui::TableSetupColumn("选中", ImGuiTableColumnFlags_WidthFixed, 42.0f);
-            ImGui::TableSetupColumn("通道");
-            ImGui::TableSetupColumn("方向", ImGuiTableColumnFlags_WidthFixed, 120.0f);
-            ImGui::TableSetupColumn("灵敏度", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-            ImGui::TableSetupColumn("来源", ImGuiTableColumnFlags_WidthFixed, 56.0f);
-            ImGui::TableSetupColumn("操作", ImGuiTableColumnFlags_WidthFixed, 78.0f);
-            ImGui::TableHeadersRow();
-            for (std::size_t i = 0; i < data.channels.size(); ++i) {
-                auto &channel = app.data->channels[i];
-                ImGui::PushID(static_cast<int>(i));
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                bool selected_value = channel.selected;
-                if (ImGui::Checkbox("##selected", &selected_value)) {
-                    channel.selected = selected_value;
-                    app.recompute_current();
-                    app.reset_plot_view();
-                }
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(channel.source_name.c_str());
-                if (!channel.channel_code.empty()) {
-                    ImGui::SameLine();
-                    ImGui::TextDisabled("(%s)", channel.channel_code.c_str());
-                }
-                ImGui::TableNextColumn();
-                const char *direction_items[] = {"未指定", "EW", "NS", "UD"};
-                int direction_index = 0;
-                switch (channel.direction) {
-                    case Direction::Unknown: direction_index = 0; break;
-                    case Direction::EW: direction_index = 1; break;
-                    case Direction::NS: direction_index = 2; break;
-                    case Direction::UD: direction_index = 3; break;
-                }
-                ImGui::SetNextItemWidth(-1.0f);
-                if (ImGui::Combo("##direction", &direction_index, direction_items, 4)) {
-                    switch (direction_index) {
-                        case 0: channel.direction = Direction::Unknown; break;
-                        case 1: channel.direction = Direction::EW; break;
-                        case 2: channel.direction = Direction::NS; break;
-                        case 3: channel.direction = Direction::UD; break;
-                    }
-                    app.recompute_current();
-                }
-                ImGui::TableNextColumn();
-                if (channel.sample_kind == SampleKind::Counts &&
-                    channel.quantity == Quantity::Acceleration) {
-                    double sensitivity = channel.sensitivity.value_or(0.0);
-                    ImGui::SetNextItemWidth(-1.0f);
-                    if (ImGui::InputDouble("##sensitivity", &sensitivity, 0.0, 0.0, "%.10g")) {
-                        if (std::isfinite(sensitivity) && sensitivity > 0.0) {
-                            channel.sensitivity = sensitivity;
-                            channel.sensitivity_origin = "手动";
-                        } else {
-                            channel.sensitivity.reset();
-                            channel.sensitivity_origin.clear();
-                        }
-                        app.recompute_current();
-                    }
-                    if (ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("输入正数，单位 count/(m/s²)；缺失时显示 0。");
-                    }
-                } else {
-                    ImGui::TextDisabled("不适用");
-                }
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(channel.sensitivity_origin.empty()
-                                            ? "缺失"
-                                            : channel.sensitivity_origin.c_str());
-                ImGui::TableNextColumn();
-                const bool can_restore = channel.file_sensitivity.has_value();
-                ImGui::BeginDisabled(!can_restore);
-                if (ImGui::SmallButton("恢复文件")) {
-                    channel.sensitivity = channel.file_sensitivity;
-                    channel.sensitivity_origin = channel.file_sensitivity ? "文件" : "";
-                    app.recompute_current();
-                }
-                ImGui::EndDisabled();
-                ImGui::PopID();
-            }
-            ImGui::EndTable();
-        }
-
-        std::set<Direction> seen;
-        bool conflict = false;
-        bool unknown_direction = false;
-        bool missing_sensitivity = false;
-        for (const auto &channel : data.channels) {
-            if (!channel.selected) continue;
-            if (channel.direction == Direction::Unknown) {
-                unknown_direction = true;
-                continue;
-            }
-            if (!seen.insert(channel.direction).second) conflict = true;
-            if (channel.sample_kind == SampleKind::Counts &&
-                channel.quantity == Quantity::Acceleration && !channel.sensitivity)
-                missing_sensitivity = true;
-        }
-        if (conflict)
-            ImGui::TextColored(ImVec4(0.8f, 0.25f, 0.2f, 1.0f),
-                               "方向冲突：同一方向有多个已选通道，请修正映射或取消选择。");
-        if (unknown_direction)
-            ImGui::TextColored(ImVec4(0.8f, 0.25f, 0.2f, 1.0f),
-                               "存在未指定方向的已选通道，请在导出前映射。");
-        if (missing_sensitivity)
-            ImGui::TextColored(ImVec4(0.8f, 0.45f, 0.1f, 1.0f),
-                               "存在缺少灵敏度的通道，无法换算为加速度；可手动填写或设置格式默认值。");
-        if (!data.channels.empty() && data.channels.size() > 3)
-            ImGui::TextDisabled("文件解析到 %zu 个通道（超过 3 个）；请明确选择目标通道后再导出。",
-                                data.channels.size());
-    }
-
-    if (!data.warnings.empty()) {
-        const std::string header = "提示 (" + std::to_string(data.warnings.size()) + ")";
-        if (ImGui::CollapsingHeader(header.c_str(), ImGuiTreeNodeFlags_DefaultOpen)) {
-            for (const auto &warning : data.warnings) {
-                ImGui::Bullet();
-                ImGui::TextWrapped("%s", warning.c_str());
-            }
-        }
-    }
-    if (!app.settings_warnings.empty() &&
-        ImGui::CollapsingHeader("配置提示")) {
-        for (const auto &warning : app.settings_warnings) {
+    std::string status = issues.empty() ? "数据就绪" : ("待处理 " + std::to_string(issues.size()) + " 项");
+    const float status_width = ImGui::CalcTextSize(status.c_str()).x;
+    const float target_x = ImGui::GetWindowContentRegionMax().x - status_width;
+    const float button_end_x = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x;
+    if (target_x > button_end_x + 12.0f) ImGui::SameLine(target_x);
+    else ImGui::SameLine();
+    ImGui::TextColored(issues.empty() ? ImVec4(0.2f, 0.55f, 0.3f, 1.0f)
+                                      : ImVec4(0.8f, 0.45f, 0.1f, 1.0f),
+                       "%s", status.c_str());
+    if (!issues.empty() && ImGui::IsItemHovered()) {
+        ImGui::BeginTooltip();
+        for (const auto &issue : issues) {
             ImGui::Bullet();
-            ImGui::TextWrapped("%s", warning.c_str());
+            ImGui::TextUnformatted(issue.c_str());
         }
+        ImGui::EndTooltip();
     }
 }
 
@@ -348,9 +134,28 @@ void draw_export_preview(App &app, const ExportPlan &plan) {
     if (columns.empty()) columns = "（无）";
     ImGui::TextWrapped("导出列：%s", columns.c_str());
     ImGui::TextWrapped("输出单位：%s；数值精度：%d 位有效数字（默认 max_digits10）",
-                       std::string(output_unit_symbol(app.export_settings.unit)).c_str(),
+                       std::string(output_unit_name(app.export_settings.unit)).c_str(),
                        app.export_settings.precision);
-    ImGui::TextDisabled("时间列（若启用）始终位于最后一列，使用相对时间 t = i / fs，秒。");
+    if (app.export_settings.time_column) {
+        const bool has_columns = !plan.columns.empty();
+        const ChannelData *first = has_columns ? plan.columns.front().channel : nullptr;
+        if (first && first->sample_rate && *first->sample_rate > 0.0 &&
+            !first->raw_samples.empty()) {
+            if (const auto time_format =
+                    choose_time_format(*first->sample_rate, first->raw_samples.size())) {
+                ImGui::TextDisabled("时间列（最后一列）使用相对时间 t = i / fs，秒；"
+                                    "按采样间隔自动采用 %d 位定点小数。",
+                                    time_format->decimals);
+            } else {
+                ImGui::TextDisabled("时间列（最后一列）使用相对时间 t = i / fs，秒；"
+                                    "当前采样间隔无法可靠格式化。");
+            }
+        } else {
+            ImGui::TextDisabled("时间列（如果没有有效通道或采样率，将不能生成）。");
+        }
+    } else {
+        ImGui::TextDisabled("时间列默认关闭（启用时位于最后一列，小数位数自动适配采样间隔）。");
+    }
     if (!plan.ok) {
         ImGui::Spacing();
         ImGui::TextColored(ImVec4(0.85f, 0.25f, 0.2f, 1.0f), "当前不满足导出条件：");
@@ -501,14 +306,19 @@ void draw_export_dialog(App &app) {
     if (!app.export_dialog_open) return;
     static const char *kPopup = "导出数据##mdc";
     if (!ImGui::IsPopupOpen(kPopup)) ImGui::OpenPopup(kPopup);
-    ImGui::SetNextWindowSize(ImVec2(640.0f, 0.0f), ImGuiCond_Appearing);
-    if (!ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const ImVec2 desired(std::min(display.x * 0.92f, std::clamp(display.x * 0.55f, 640.0f, 820.0f)),
+                         std::min(display.y * 0.90f, std::clamp(display.y * 0.78f, 520.0f, 760.0f)));
+    ImGui::SetNextWindowSize(desired, ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(580.0f, 420.0f),
+                                        ImVec2(display.x * 0.94f, display.y * 0.92f));
+    if (!ImGui::BeginPopupModal(kPopup, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         app.export_dialog_open = false;
         return;
     }
     if (!app.data) {
         ImGui::TextUnformatted("当前没有已打开的文件。");
-        if (ImGui::Button("关闭")) {
+        if (ImGui::Button("关闭", ImVec2(120.0f, 0.0f))) {
             app.export_dialog_open = false;
             ImGui::CloseCurrentPopup();
         }
@@ -517,6 +327,9 @@ void draw_export_dialog(App &app) {
     }
     auto &settings = app.export_settings;
     const bool busy = app.busy();
+    const float footer_height = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    ExportPlan plan;
+    ImGui::BeginChild("##export_body", ImVec2(0.0f, -footer_height), false);
     ImGui::BeginDisabled(busy);
 
     int format_index = settings.format == ExportFormat::Csv ? 0 : 1;
@@ -556,20 +369,18 @@ void draw_export_dialog(App &app) {
     }
 
     ImGui::Checkbox("时间列（相对时间，位于最后一列）", &settings.time_column);
-    if (unit_combo("加速度单位", settings.unit)) {
-        app.recompute_current();
-    }
-    if (order_combo("通道顺序", settings.order)) {
-        invalidate_plot_caches(app);
-    }
+    if (unit_combo("加速度单位", settings.unit)) app.recompute_current();
+    if (order_combo("通道顺序", settings.order)) invalidate_plot_caches(app);
     ImGui::SliderInt("数值精度（有效数字）", &settings.precision, 1, 17);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("默认 17 位，足以往返保留 double；降低精度会损失导出数据精度。");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("默认 17 位，足以往返保留 double；仅作用于通道数值，不影响时间列小数位数。");
+    }
 
     ImGui::Spacing();
     ImGui::TextUnformatted("保存路径");
-    ImGui::SetNextItemWidth(-110.0f);
+    ImGui::SetNextItemWidth(std::max(120.0f, ImGui::GetContentRegionAvail().x - 112.0f));
     ImGui::InputText("##export_target", &app.export_target);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", app.export_target.c_str());
     ImGui::SameLine();
     if (ImGui::Button("选择路径...")) {
         std::string default_dir = app.settings.last_output_dir;
@@ -581,18 +392,19 @@ void draw_export_dialog(App &app) {
         }
     }
 
-    const auto plan = plan_export(*app.data, settings);
+    plan = plan_export(*app.data, settings);
     ImGui::Spacing();
     draw_export_preview(app, plan);
+    ImGui::EndDisabled();
+    ImGui::EndChild();
 
-    ImGui::Spacing();
+    ImGui::Separator();
     const bool can_export = plan.ok && !app.export_target.empty() && !busy;
     ImGui::BeginDisabled(!can_export);
-    const bool export_clicked = ImGui::Button("导出");
+    const bool export_clicked = ImGui::Button("导出", ImVec2(100.0f, 0.0f));
     ImGui::EndDisabled();
     ImGui::SameLine();
-    const bool close_clicked = ImGui::Button("关闭");
-    ImGui::EndDisabled(); // busy
+    const bool close_clicked = ImGui::Button("关闭", ImVec2(100.0f, 0.0f));
 
     bool close_parent = false;
     if (export_clicked) {
@@ -618,10 +430,16 @@ void draw_export_dialog(App &app) {
         ImGui::OpenPopup("覆盖已有文件##mdc");
         app.overwrite_confirm_requested = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(440.0f, 0.0f), ImGuiCond_Appearing);
-    if (ImGui::BeginPopupModal("覆盖已有文件##mdc", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::SetNextWindowSize(ImVec2(std::min(display.x * 0.8f, 500.0f),
+                                    std::min(display.y * 0.45f, 210.0f)),
+                             ImGuiCond_Appearing);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(380.0f, 150.0f),
+                                        ImVec2(display.x * 0.92f, display.y * 0.7f));
+    if (ImGui::BeginPopupModal("覆盖已有文件##mdc", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextWrapped("目标文件已存在：\n%s\n是否覆盖？", app.pending_overwrite_target.c_str());
-        if (ImGui::Button("覆盖")) {
+        ImGui::Spacing();
+        ImGui::Separator();
+        if (ImGui::Button("覆盖", ImVec2(100.0f, 0.0f))) {
             const auto target = app.pending_overwrite_target;
             app.pending_overwrite_target.clear();
             app.export_settings.overwrite = true;
@@ -633,7 +451,7 @@ void draw_export_dialog(App &app) {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("取消")) {
+        if (ImGui::Button("取消", ImVec2(100.0f, 0.0f))) {
             app.pending_overwrite_target.clear();
             ImGui::CloseCurrentPopup();
         }
@@ -673,7 +491,7 @@ void draw_main_window(App &app) {
     }
     ImGui::SameLine();
     if (ImGui::Button("设置")) {
-        app.settings_draft = app.settings;
+        initialize_settings_draft(app);
         app.settings_dialog_open = true;
     }
     ImGui::SameLine();
@@ -690,12 +508,8 @@ void draw_main_window(App &app) {
     ImGui::EndDisabled(); // busy toolbar
 
     ImGui::Separator();
-
-    const float available = ImGui::GetContentRegionAvail().y;
-    const float info_height = std::clamp(available * 0.30f, 130.0f, 260.0f);
-    ImGui::BeginChild("##info_panel", ImVec2(0.0f, info_height), true);
-    draw_file_info(app);
-    ImGui::EndChild();
+    draw_summary(app);
+    ImGui::Separator();
 
     const float status_height = ImGui::GetFrameHeightWithSpacing() + 8.0f;
     float plots_height = ImGui::GetContentRegionAvail().y - status_height;
@@ -751,6 +565,8 @@ void draw_ui(App &app) {
     draw_export_dialog(app);
     draw_batch_window(app);
     draw_settings_window(app);
+    draw_file_details_window(app);
+    draw_current_params_window(app);
     draw_dialogs(app);
 }
 

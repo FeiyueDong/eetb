@@ -69,11 +69,31 @@ struct PlotCache {
 
 struct PlotState {
     std::array<PlotCache, 3> cache;
-    double x_min{0.0};
+    double x_min{0.0};      // 三张图共享的当前交互范围
     double x_max{1.0};
+    double data_x_min{0.0}; // 当前所选通道的完整数据范围
+    double data_x_max{1.0};
     bool time_mode{true};
     bool need_reset{true};
     bool reset_y{true};
+};
+
+struct ChannelParamDraft {
+    bool selected{true};
+    Direction direction{Direction::Unknown};
+    Quantity quantity{Quantity::Unknown};
+    std::string sensitivity_text;
+    std::string sensitivity_origin;
+};
+
+struct CurrentParamsDraft {
+    bool active{false};
+    std::filesystem::path source;
+    OutputUnit unit{OutputUnit::Mps2};
+    std::array<Direction, 3> order{Direction::EW, Direction::NS, Direction::UD};
+    std::vector<ChannelParamDraft> channels;
+    std::string unified_sensitivity_text;
+    std::string error_message;
 };
 
 struct App {
@@ -89,6 +109,7 @@ struct App {
     void request_stop();
     void poll_tasks();
     void recompute_current();
+    void refresh_plot_data_range();
     void reset_plot_view();
     void open_error(const std::string &title, const std::string &message);
     bool busy() const { return task_kind != TaskKind::None; }
@@ -102,6 +123,10 @@ struct App {
     FileFormat read_format{FileFormat::Auto};
     ExportSettings export_settings;
 
+    std::string settings_dat_sensitivity_text;
+    std::string settings_tdms_sensitivity_text;
+    std::string settings_mseed_sensitivity_text;
+
     // --- 窗口和界面状态 ---
     GLFWwindow *window{nullptr};
     bool fonts_dirty{false};
@@ -114,6 +139,9 @@ struct App {
     bool export_dialog_open{false};
     bool batch_dialog_open{false};
     bool settings_dialog_open{false};
+    bool file_details_open{false};
+    bool current_params_open{false};
+    CurrentParamsDraft current_params;
     std::string export_target;
     std::string pending_overwrite_target;
     bool overwrite_confirm_requested{false};
@@ -145,6 +173,7 @@ struct App {
    private:
     bool rebuild_fonts();
     void join_worker();
+    bool compute_plot_data_range(double &x_min, double &x_max, bool &time_mode) const;
 };
 
 } // namespace mdc

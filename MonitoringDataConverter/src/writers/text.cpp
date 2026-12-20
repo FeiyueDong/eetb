@@ -1,6 +1,7 @@
 #include "text.hpp"
 
 #include "../core/reader.hpp"
+#include "../core/time_format.hpp"
 
 #include <atomic>
 #include <charconv>
@@ -167,6 +168,21 @@ bool write_text_export(const MonitorData &data, const ExportSettings &settings,
     }
 
     const std::optional<double> time_rate = columns.front().channel->sample_rate;
+    std::optional<TimeFormat> time_format;
+    if (plan.time_column) {
+        if (!time_rate) {
+            error = "缺少采样率，无法生成时间列";
+            return false;
+        }
+        time_format = choose_time_format(*time_rate, row_count);
+        if (!time_format) {
+            error = "采样率对应的采样间隔过小或无法可靠表示，不能生成时间列";
+            return false;
+        }
+    }
+    std::string time_text;
+    std::string previous_time_text;
+    bool has_previous_time = false;
     for (std::size_t row = 0; row < row_count; ++row) {
         for (std::size_t c = 0; c < columns.size(); ++c) {
             if (c) buffer.push_back(delimiter);
@@ -183,17 +199,25 @@ bool write_text_export(const MonitorData &data, const ExportSettings &settings,
             }
         }
         if (plan.time_column) {
-            if (!time_rate) {
-                error = "缺少采样率，无法生成时间列";
+            if (!time_rate || !time_format) {
+                error = "缺少采样率或时间精度，无法生成时间列";
                 return false;
             }
             if (!columns.empty()) buffer.push_back(delimiter);
-            // 只在样本索引基础上除以采样率，不逐点累加，避免误差积累。
-            const double time = static_cast<double>(row) / *time_rate;
-            if (!append_number(buffer, time, settings.precision)) {
+            // 每个样本时间独立由 i / fs 计算，不逐点累加舍入后的采样间隔。
+            time_text.clear();
+            if (!append_relative_time(time_text, row, *time_rate, *time_format)) {
                 error = "时间列格式化失败";
                 return false;
             }
+            if (has_previous_time && time_text == previous_time_text) {
+                error = "时间列在样本 " + std::to_string(row + 1) +
+                        " 处产生重复时间值，无法可靠导出";
+                return false;
+            }
+            buffer += time_text;
+            previous_time_text = time_text;
+            has_previous_time = true;
         }
         buffer.push_back('\n');
         if (buffer.size() >= (1u << 20) && !flush()) {

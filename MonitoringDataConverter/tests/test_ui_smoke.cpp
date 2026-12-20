@@ -8,7 +8,9 @@
 
 #include <filesystem>
 #include <functional>
+#include <cmath>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 namespace {
@@ -50,6 +52,26 @@ int main(int argc, char **argv) {
         app.export_settings = app.settings.export_defaults;
         app.recompute_current();
         app.reset_plot_view();
+        if (!(app.plot.time_mode && std::abs(app.plot.data_x_min) < 1e-9 &&
+              std::abs(app.plot.data_x_max - 3599.99) < 1e-6))
+            throw std::runtime_error("plot data range not initialized");
+        if (!(app.plot.x_min == app.plot.data_x_min && app.plot.x_max == app.plot.data_x_max))
+            throw std::runtime_error("plot reset range mismatch");
+        app.plot.x_min = 100.0;
+        app.plot.x_max = 200.0;
+        app.refresh_plot_data_range();
+        if (!(app.plot.x_min == 100.0 && app.plot.x_max == 200.0))
+            throw std::runtime_error("plot zoom range changed without data range change");
+        app.recompute_current();
+        if (!(app.plot.x_min == 100.0 && app.plot.x_max == 200.0 && app.plot.reset_y))
+            throw std::runtime_error("unit/sensitivity change did not preserve x range");
+        for (auto &channel : app.data->channels) channel.selected = false;
+        app.refresh_plot_data_range();
+        if (!(std::abs(app.plot.data_x_min) < 1e-12 &&
+              std::abs(app.plot.data_x_max - 1.0) < 1e-12))
+            throw std::runtime_error("empty selection did not use placeholder range");
+        for (auto &channel : app.data->channels) channel.selected = true;
+        app.reset_plot_view();
         app.status_message = "界面冒烟测试";
         run_frames(app, 3, "main");
 
@@ -74,7 +96,18 @@ int main(int argc, char **argv) {
         run_frames(app, 2, "settings");
         app.settings_dialog_open = false;
 
-        // 6) 错误提示弹窗
+        // 6) 文件详细信息弹窗
+        app.file_details_open = true;
+        run_frames(app, 2, "details");
+        app.file_details_open = false;
+
+        // 7) 当前文件参数弹窗
+        ui::open_current_params_dialog(app);
+        run_frames(app, 2, "params");
+        app.current_params_open = false;
+        app.current_params.active = false;
+
+        // 8) 错误提示弹窗
         app.open_error("界面冒烟测试错误", "用于验证错误弹窗绘制的示例消息。");
         run_frames(app, 2, "error");
 

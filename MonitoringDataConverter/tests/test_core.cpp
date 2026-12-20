@@ -3,6 +3,7 @@
 #include "core/data.hpp"
 #include "core/plot_points.hpp"
 #include "core/reader.hpp"
+#include "core/time_format.hpp"
 #include "core/settings.hpp"
 #include "writers/text.hpp"
 
@@ -13,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -108,6 +110,9 @@ ChannelData make_channel(std::string name, Direction direction, std::vector<doub
     channel.selected = true;
     channel.sample_kind = SampleKind::Counts;
     channel.quantity = Quantity::Acceleration;
+    channel.file_quantity = Quantity::Acceleration;
+    channel.file_direction = direction;
+    channel.file_selected = true;
     channel.sensitivity = sensitivity;
     channel.file_sensitivity = sensitivity;
     channel.sensitivity_origin = "文件";
@@ -184,6 +189,10 @@ void test_real_samples(const fs::path &data_dir, const fs::path &temp) {
     const auto tdms = read_monitor_file(tdms_path);
     check(tdms.format == FileFormat::Tdms, "TDMS format");
     check(tdms.channels.size() == 3, "TDMS 3 channels");
+    check(std::any_of(tdms.warnings.begin(), tdms.warnings.end(), [](const auto &text) {
+              return text.find("多个不同的 Sen 值") != std::string::npos;
+          }),
+          "TDMS repeated Sen values reported");
     {
         const auto &n = channel_by_code(tdms, "N");
         const auto &e = channel_by_code(tdms, "E");
@@ -338,7 +347,7 @@ void test_synthetic_exports(const fs::path &temp) {
     settings.time_column = true;
     const auto csv_time_path = temp / "out_time.csv";
     check(write_text_export(data, settings, csv_time_path, error), "CSV time export: " + error);
-    check(read_text(csv_time_path) == "EW,NS,Time\n1.5,2,0\n2.5,3,0.5\n", "CSV time content");
+    check(read_text(csv_time_path) == "EW,NS,Time\n1.5,2,0.0\n2.5,3,0.5\n", "CSV time content");
 
     settings.format = ExportFormat::Txt;
     settings.txt_delimiter = '\t';
@@ -493,7 +502,7 @@ void test_real_export(const fs::path &data_dir, const fs::path &temp) {
     auto row = split(line, ',');
     check(row.size() == 4, "real first row columns");
     check(near(to_double(row[0]), 26.0 / 100000.0) && near(to_double(row[1]), -2.0 / 100000.0) &&
-              near(to_double(row[2]), -25.0 / 100000.0) && near(to_double(row[3]), 0.0),
+              near(to_double(row[2]), -25.0 / 100000.0) && row[3] == "0.00",
           "real first row values");
     std::size_t rows = 2;
     std::string last_line;
@@ -506,7 +515,7 @@ void test_real_export(const fs::path &data_dir, const fs::path &temp) {
     auto last = split(last_line, ',');
     check(last.size() == 4, "real last row columns");
     check(near(to_double(last[0]), 3.0 / 100000.0) && near(to_double(last[1]), 0.0) &&
-              near(to_double(last[2]), 22.0 / 100000.0) && near(to_double(last[3]), 3599.99, 1e-9),
+              near(to_double(last[2]), 22.0 / 100000.0) && last[3] == "3599.99",
           "real last row values");
 
     // 再验证无时间列时的输出不包含 Time。
@@ -640,8 +649,11 @@ void test_corrupt_and_settings(const fs::path &data_dir, const fs::path &temp) {
     settings.window_height = 1000;
     settings.last_input_dir = "/tmp/input";
     settings.last_output_dir = "/tmp/output";
+    settings.dat.fallback_enabled = true;
     settings.dat.fallback_sensitivity = 12345.0;
+    settings.tdms.fallback_enabled = true;
     settings.tdms.fallback_sensitivity = 23456.0;
+    settings.modified_mseed.fallback_enabled = true;
     settings.modified_mseed.fallback_sensitivity = 34567.0;
     settings.export_defaults.format = ExportFormat::Txt;
     settings.export_defaults.include_header = true;
@@ -660,7 +672,9 @@ void test_corrupt_and_settings(const fs::path &data_dir, const fs::path &temp) {
     check(loaded.dark_theme && near(loaded.font_scale, 1.25) && loaded.window_width == 1600 &&
               loaded.window_height == 1000,
           "settings ui roundtrip");
-    check(loaded.dat.fallback_sensitivity == 12345.0 &&
+    check(loaded.dat.fallback_enabled && loaded.tdms.fallback_enabled &&
+              loaded.modified_mseed.fallback_enabled &&
+              loaded.dat.fallback_sensitivity == 12345.0 &&
               loaded.tdms.fallback_sensitivity == 23456.0 &&
               loaded.modified_mseed.fallback_sensitivity == 34567.0,
           "settings read roundtrip");
@@ -684,6 +698,18 @@ void test_corrupt_and_settings(const fs::path &data_dir, const fs::path &temp) {
 
     {
         std::ofstream out(path, std::ios::binary);
+        out << R"({"read":{"dat":{"fallback_enabled":true,"fallback_sensitivity":null}}})";
+    }
+    warnings.clear();
+    const auto enabled_without_value = load_settings(path, warnings);
+    check(enabled_without_value.dat.fallback_enabled &&
+              !enabled_without_value.dat.fallback_sensitivity && !warnings.empty(),
+          "fallback enabled without value");
+    check(!make_read_options(enabled_without_value, FileFormat::Dat).fallback_dat,
+          "enabled without value is not used");
+
+    {
+        std::ofstream out(path, std::ios::binary);
         out << R"({"ui":{"font_scale":-5,"window_width":"bad"},"export":{"precision":99,"order":["EW","NS","XX"]},"read":{"dat":{"fallback_sensitivity":-1}}})";
     }
     warnings.clear();
@@ -692,6 +718,228 @@ void test_corrupt_and_settings(const fs::path &data_dir, const fs::path &temp) {
     check(invalid.window_width == 1280 && invalid.export_defaults.precision == 17 &&
               !invalid.dat.fallback_sensitivity,
           "invalid settings fallback");
+}
+
+void test_zero_sensitivity_and_quantity(const fs::path &data_dir, const fs::path &temp) {
+    const auto source_path = data_dir / "mseed" / "dat-xm001-gs001-a1-20260126-14.mseed";
+    std::vector<char> bytes;
+    {
+        std::ifstream in(source_path, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    check(bytes.size() % 256 == 0 && !bytes.empty(), "mseed source size");
+    const auto write_patched = [&](const fs::path &path, const std::function<void(std::vector<char> &)> &patch) {
+        auto copy = bytes;
+        patch(copy);
+        std::ofstream out(path, std::ios::binary);
+        out.write(copy.data(), static_cast<std::streamsize>(copy.size()));
+    };
+    const auto patch_raw = [](std::vector<char> &data, std::uint32_t raw) {
+        for (std::size_t off = 0; off + 64 <= data.size(); off += 256) {
+            data[off + 60] = static_cast<char>((raw >> 24) & 0xff);
+            data[off + 61] = static_cast<char>((raw >> 16) & 0xff);
+            data[off + 62] = static_cast<char>((raw >> 8) & 0xff);
+            data[off + 63] = static_cast<char>(raw & 0xff);
+        }
+    };
+
+    // 标准 v2 + Modified 扩展、维度为加速度但灵敏度为零：扩展仍应被识别，
+    // 物理量保持加速度，只把灵敏度视为缺失，等待手动/备用值补充。
+    const auto zero_path = temp / "zero_sensitivity.mseed";
+    write_patched(zero_path, [&](std::vector<char> &data) { patch_raw(data, 0xC0000000u); });
+    const auto zero = read_monitor_file(zero_path);
+    check(zero.channels.size() == 3, "zero sensitivity channels");
+    for (const auto &channel : zero.channels) {
+        check(channel.quantity == Quantity::Acceleration &&
+                  channel.file_quantity == Quantity::Acceleration,
+              "zero sensitivity keeps acceleration quantity");
+        check(!channel.file_sensitivity && !channel.sensitivity, "zero sensitivity is missing");
+        check(!channel.converted, "zero sensitivity unconverted");
+    }
+    check(zero.channels[0].file_direction == Direction::NS, "zero sensitivity file direction");
+    const auto issues = current_data_issues(zero);
+    check(!issues.empty() &&
+              std::any_of(issues.begin(), issues.end(), [](const auto &text) {
+                  return text.find("灵敏度") != std::string::npos;
+              }),
+          "zero sensitivity current issue");
+    ReadOptions zero_options;
+    zero_options.fallback_mseed = 12345.413;
+    const auto zero_fallback = read_monitor_file(zero_path, zero_options);
+    check(zero_fallback.channels[0].sensitivity == 12345.413 &&
+              zero_fallback.channels[0].sensitivity_origin == "默认" &&
+              zero_fallback.channels[0].converted && !zero_fallback.channels[0].file_sensitivity,
+          "zero sensitivity fallback conversion");
+    check(current_data_issues(zero_fallback).empty(), "fallback resolves current issues");
+
+    // 手动灵敏度始终从原始计数重新换算，不改变原始样本或文件灵敏度。
+    MonitorData manual = zero;
+    const double original_first = manual.channels[0].raw_samples[0];
+    manual.channels[0].sensitivity = 50000.0;
+    manual.channels[0].sensitivity_origin = "手动";
+    recompute_channel(manual.channels[0], OutputUnit::Mps2);
+    check(manual.channels[0].converted &&
+              near(manual.channels[0].physical_samples[0], original_first / 50000.0) &&
+              manual.channels[0].raw_samples[0] == original_first &&
+              !manual.channels[0].file_sensitivity,
+          "manual sensitivity from raw counts");
+
+    // 没有设备扩展字符的标准 v2 记录保持物理量未知，不能自动按加速度换算；
+    // 只有在当前文件中明确确认后才能进入换算路径。
+    const auto no_extension_path = temp / "no_extension.mseed";
+    write_patched(no_extension_path, [](std::vector<char> &data) {
+        for (std::size_t off = 0; off + 64 <= data.size(); off += 256) {
+            data[off + 56] = 'X';
+            data[off + 57] = 'Y';
+            data[off + 58] = 'Z';
+        }
+    });
+    const auto no_extension = read_monitor_file(no_extension_path);
+    const auto &unknown = no_extension.channels[0];
+    check(unknown.quantity == Quantity::Unknown && unknown.file_quantity == Quantity::Unknown &&
+              unknown.sample_kind == SampleKind::Counts && !unknown.converted,
+          "no extension keeps quantity unknown");
+    const auto unknown_issues = current_data_issues(no_extension);
+    check(std::any_of(unknown_issues.begin(), unknown_issues.end(), [](const auto &text) {
+              return text.find("物理量未指定") != std::string::npos;
+          }),
+          "unknown quantity current issue");
+    MonitorData single;
+    single.source = no_extension.source;
+    single.format = no_extension.format;
+    single.channels.push_back(unknown);
+    single.channels[0].quantity = Quantity::Acceleration; // 用户在参数弹窗中明确确认
+    single.channels[0].sensitivity = 50000.0;
+    single.channels[0].sensitivity_origin = "手动";
+    recompute_conversion(single, OutputUnit::Mps2);
+    check(single.channels[0].converted &&
+              near(single.channels[0].physical_samples[0], unknown.raw_samples[0] / 50000.0),
+          "manual quantity confirmation converts");
+    check(current_data_issues(single).empty(), "manual confirmation resolves issue");
+
+    // TDMS 的 Sen 缺失/无效同样保持加速度计数语义，并可由备用值或手动补充。
+    {
+        const auto tdms_path = data_dir / "tdms" / "S01_20260820_110000_000_SIT_PYL06.tdms";
+        std::ifstream in(tdms_path, std::ios::binary);
+        std::vector<char> tdms_bytes((std::istreambuf_iterator<char>(in)),
+                                     std::istreambuf_iterator<char>());
+        const char patterns[2][8] = {
+            {0, 0, 0, 0, static_cast<char>(0xd0), 0x12, 0x63, 0x41},
+            {0, 0, 0, 0, static_cast<char>(0xd0), 0x12, 0x53, 0x41},
+        };
+        for (const auto &pattern : patterns) {
+            const auto found = std::search(tdms_bytes.begin(), tdms_bytes.end(), std::begin(pattern),
+                                           std::end(pattern));
+            check(found != tdms_bytes.end(), "TDMS Sen pattern located");
+            std::fill(found, found + 8, 0);
+        }
+        const auto zero_tdms_path = temp / "zero_sen.tdms";
+        {
+            std::ofstream out(zero_tdms_path, std::ios::binary);
+            out.write(tdms_bytes.data(), static_cast<std::streamsize>(tdms_bytes.size()));
+        }
+        const auto tdms = read_monitor_file(zero_tdms_path);
+        check(tdms.channels.size() == 3, "TDMS zero Sen channels");
+        for (const auto &channel : tdms.channels) {
+            check(channel.quantity == Quantity::Acceleration &&
+                      channel.file_quantity == Quantity::Acceleration &&
+                      channel.sample_kind == SampleKind::Counts,
+                  "TDMS zero Sen keeps acceleration quantity");
+            check(!channel.file_sensitivity && !channel.sensitivity && !channel.converted,
+                  "TDMS zero Sen missing sensitivity");
+        }
+        const auto tdms_issues = current_data_issues(tdms);
+        check(std::any_of(tdms_issues.begin(), tdms_issues.end(), [](const auto &text) {
+                  return text.find("灵敏度") != std::string::npos;
+              }),
+              "TDMS zero Sen current issue");
+        ReadOptions tdms_options;
+        tdms_options.fallback_tdms = 54321.0;
+        const auto tdms_fallback = read_monitor_file(zero_tdms_path, tdms_options);
+        check(tdms_fallback.channels[0].sensitivity == 54321.0 &&
+                  tdms_fallback.channels[0].sensitivity_origin == "默认" &&
+                  tdms_fallback.channels[0].converted &&
+                  current_data_issues(tdms_fallback).empty(),
+              "TDMS zero Sen fallback conversion");
+    }
+
+    // 已知为速度的设备记录不得被静默当作加速度换算。
+    const auto velocity_path = temp / "velocity.mseed";
+    write_patched(velocity_path, [&](std::vector<char> &data) { patch_raw(data, 0x804C4B40u); });
+    const auto velocity = read_monitor_file(velocity_path);
+    check(velocity.channels[0].quantity == Quantity::Velocity &&
+              velocity.channels[0].file_quantity == Quantity::Velocity &&
+              !velocity.channels[0].converted,
+          "velocity quantity preserved");
+    const auto velocity_issues = current_data_issues(velocity);
+    check(std::any_of(velocity_issues.begin(), velocity_issues.end(), [](const auto &text) {
+              return text.find("速度") != std::string::npos;
+          }),
+          "velocity current issue");
+    MonitorData velocity_single;
+    velocity_single.source = velocity.source;
+    velocity_single.format = velocity.format;
+    velocity_single.channels.push_back(velocity.channels[0]);
+    velocity_single.channels[0].direction = Direction::EW;
+    recompute_conversion(velocity_single, OutputUnit::Mps2);
+    const auto velocity_plan = plan_export(velocity_single, ExportSettings{});
+    check(!velocity_plan.ok &&
+              std::any_of(velocity_plan.errors.begin(), velocity_plan.errors.end(),
+                          [](const auto &text) { return text.find("速度") != std::string::npos; }),
+          "velocity export rejected");
+}
+
+void test_time_precision(const fs::path &temp) {
+    struct Case {
+        double fs;
+        std::size_t rows;
+        int decimals;
+        const char *first[4];
+    };
+    const Case cases[] = {
+        {50.0, 4, 2, {"0.00", "0.02", "0.04", "0.06"}},
+        {100.0, 360000, 2, {"0.00", "0.01", "0.02", "0.03"}},
+        {128.0, 4, 7, {"0.0000000", "0.0078125", "0.0156250", "0.0234375"}},
+        {200.0, 4, 3, {"0.000", "0.005", "0.010", "0.015"}},
+        {250.0, 4, 3, {"0.000", "0.004", "0.008", "0.012"}},
+        {500.0, 4, 3, {"0.000", "0.002", "0.004", "0.006"}},
+        {1000.0, 4, 3, {"0.000", "0.001", "0.002", "0.003"}},
+        {60.0, 360000, 6, {"0.000000", "0.016667", "0.033333", "0.050000"}},
+    };
+    for (const auto &item : cases) {
+        const auto format = choose_time_format(item.fs, item.rows);
+        check(format.has_value(), "time format exists");
+        check(format->decimals == item.decimals, "time decimals for fs " + std::to_string(item.fs));
+        for (std::size_t i = 0; i < 4; ++i) {
+            std::string text;
+            check(append_relative_time(text, i, item.fs, *format), "time append");
+            check(text == item.first[i], "time text for fs " + std::to_string(item.fs));
+        }
+    }
+    {
+        const auto format = choose_time_format(100.0, 360000);
+        std::string last;
+        check(format && append_relative_time(last, 359999, 100.0, *format), "long time append");
+        check(last == "3599.99", "100 Hz last time 3599.99");
+        const auto format60 = choose_time_format(60.0, 360000);
+        std::string last60;
+        check(format60 && append_relative_time(last60, 359999, 60.0, *format60), "60 Hz long append");
+        check(last60 == "5999.983333", "60 Hz last time fixed decimals");
+    }
+    check(!choose_time_format(1e12, 10).has_value(), "too small interval rejected");
+    check(!choose_time_format(0.0, 10).has_value(), "invalid sample rate rejected");
+
+    // CSV 使用同一时间规则，通道数值精度设置不改变时间小数位数。
+    MonitorData data = make_data({make_channel("EW", Direction::EW, {1, 2, 3, 4}, 1.0, 60.0)},
+                                 temp / "time_input.dat");
+    ExportSettings settings;
+    settings.time_column = true;
+    settings.precision = 3;
+    const auto target = temp / "time_60hz.csv";
+    std::string error;
+    check(write_text_export(data, settings, target, error), "60 Hz time CSV: " + error);
+    check(read_text(target) == "EW,Time\n1,0.000000\n2,0.016667\n3,0.033333\n4,0.050000\n",
+          "60 Hz CSV time content");
 }
 
 void test_batch_conversion(const fs::path &data_dir, const fs::path &temp) {
@@ -721,6 +969,7 @@ void test_batch_conversion(const fs::path &data_dir, const fs::path &temp) {
     options.output_directory = out_dir;
     options.input_format = FileFormat::Auto;
     options.export_settings = ExportSettings{};
+    options.export_settings.time_column = true;
     options.naming = BatchNaming{"b_", "", true};
     options.overwrite = false;
     const auto planned = plan_batch_items(options);
@@ -751,6 +1000,7 @@ void test_batch_conversion(const fs::path &data_dir, const fs::path &temp) {
     {
         const auto data = read_monitor_file(good);
         ExportSettings single_settings;
+        single_settings.time_column = true;
         const auto single_path = out_dir / "single.csv";
         std::string error;
         check(write_text_export(data, single_settings, single_path, error), "batch reference export");
@@ -825,7 +1075,7 @@ void test_batch_conversion(const fs::path &data_dir, const fs::path &temp) {
         std::ifstream in(target, std::ios::binary);
         std::string header;
         std::getline(in, header);
-        check(header == "EW,NS,UD", "batch overwrite replaced content");
+        check(header == "EW,NS,UD,Time", "batch overwrite replaced content");
     }
 }
 
@@ -857,6 +1107,8 @@ int main(int argc, char **argv) {
         test_real_samples(data_dir, temp);
         test_unit_and_sensitivity();
         test_synthetic_exports(temp);
+        test_time_precision(temp);
+        test_zero_sensitivity_and_quantity(data_dir, temp);
         test_real_export(data_dir, temp);
         test_plot_points(data_dir);
         test_scale(temp);

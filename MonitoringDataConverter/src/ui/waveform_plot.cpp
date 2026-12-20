@@ -108,6 +108,7 @@ void draw_waveform_plot(App &app, Direction direction, float section_height, boo
     if (ImPlot::BeginPlot(plot_id.c_str(), ImVec2(-1.0f, plot_height), flags)) {
         ImPlot::SetupAxes(x_label, y_label, 0, 0);
         ImPlot::SetupAxisLinks(ImAxis_X1, &app.plot.x_min, &app.plot.x_max);
+        ImPlot::SetupAxisLimitsConstraints(ImAxis_X1, app.plot.data_x_min, app.plot.data_x_max);
         ImPlot::SetupFinish();
 
         const ImPlotRect limits = ImPlot::GetPlotLimits(ImAxis_X1, ImAxis_Y1);
@@ -177,16 +178,29 @@ void draw_waveform_plot(App &app, Direction direction, float section_height, boo
                     } else {
                         ImGui::Text("样本索引: %zu", *index);
                     }
-                    ImGui::Text("数值: %.9g %s", y,
-                                channel->converted
-                                    ? std::string(output_unit_symbol(app.export_settings.unit)).c_str()
-                                    : "counts");
+                    const std::string unit_text =
+                        channel->converted
+                            ? std::string(output_unit_name(app.export_settings.unit))
+                            : std::string("计数（未换算）");
+                    ImGui::Text("数值: %.9g %s", y, unit_text.c_str());
                     ImGui::Text("全局样本索引: %zu", *index);
                     ImGui::EndTooltip();
                 }
             }
         }
         ImPlot::EndPlot();
+        // 内置约束通常已经限制联动范围；这里再统一裁剪一次，防止异常
+        // 交互把共享横轴推出有效数据范围。若发生裁剪，下一帧重新应用。
+        if (!(app.plot.x_max > app.plot.x_min) || app.plot.x_min < app.plot.data_x_min ||
+            app.plot.x_max > app.plot.data_x_max) {
+            app.plot.x_min = std::clamp(app.plot.x_min, app.plot.data_x_min, app.plot.data_x_max);
+            app.plot.x_max = std::clamp(app.plot.x_max, app.plot.data_x_min, app.plot.data_x_max);
+            if (!(app.plot.x_max > app.plot.x_min)) {
+                app.plot.x_min = app.plot.data_x_min;
+                app.plot.x_max = app.plot.data_x_max;
+            }
+            app.plot.need_reset = true;
+        }
     }
 }
 

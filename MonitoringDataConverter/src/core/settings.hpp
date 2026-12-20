@@ -11,6 +11,7 @@
 namespace mdc {
 
 struct FormatDefaults {
+    bool fallback_enabled{false};               // 是否启用格式备用灵敏度
     std::optional<double> fallback_sensitivity; // count/(m/s^2)
 };
 

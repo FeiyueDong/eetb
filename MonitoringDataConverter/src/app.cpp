@@ -148,6 +148,7 @@ bool App::init() {
     }
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
+    glfwSetWindowSizeLimits(window, 900, 600, GLFW_DONT_CARE, GLFW_DONT_CARE);
     glfwSetWindowUserPointer(window, this);
     glfwSetDropCallback(window, glfw_drop_callback);
 
@@ -395,40 +396,35 @@ void App::request_stop() {
 void App::recompute_current() {
     if (!data) return;
     recompute_conversion(*data, export_settings.unit);
-    // 版本号变化会使绘图缓存失效；横轴范围保持不变，避免调节灵敏度时重置缩放。
+    // 版本号变化会使绘图缓存失效；纵轴需要按新的数量级重新适配，
+    // 横轴范围在数据范围未变化时保持不变。
+    plot.reset_y = true;
 }
 
-void App::reset_plot_view() {
-    plot.need_reset = true;
-    plot.reset_y = true;
-    for (auto &cache : plot.cache) cache = PlotCache{};
-    if (!data) {
-        plot.x_min = 0.0;
-        plot.x_max = 1.0;
-        plot.time_mode = true;
-        return;
-    }
-    double x_min = std::numeric_limits<double>::infinity();
-    double x_max = -std::numeric_limits<double>::infinity();
-    bool time_mode = true;
+bool App::compute_plot_data_range(double &x_min, double &x_max, bool &time_mode) const {
+    x_min = 0.0;
+    x_max = 1.0;
+    time_mode = true;
+    if (!data) return false;
     bool any_selected = false;
     for (const auto &channel : data->channels) {
         if (!channel.selected) continue;
         any_selected = true;
-        if (!channel.sample_rate || !std::isfinite(*channel.sample_rate) || *channel.sample_rate <= 0.0) {
+        if (!channel.sample_rate || !std::isfinite(*channel.sample_rate) ||
+            *channel.sample_rate <= 0.0)
             time_mode = false;
-        }
     }
-    if (!any_selected) {
-        plot.time_mode = true;
-        plot.x_min = 0.0;
-        plot.x_max = 1.0;
-        return;
-    }
+    if (!any_selected) return false;
+
+    double minimum = std::numeric_limits<double>::infinity();
+    double maximum = -std::numeric_limits<double>::infinity();
+    double padding = 0.5;
     if (time_mode) {
+        double rate = 0.0;
         for (const auto &channel : data->channels) {
             if (!channel.selected) continue;
             const double fs = *channel.sample_rate;
+            if (rate <= 0.0) rate = fs;
             for (const auto &segment : channel.segments) {
                 if (segment.count == 0) continue;
                 double base = static_cast<double>(segment.offset) / fs;
@@ -439,26 +435,86 @@ void App::reset_plot_view() {
                         base = std::chrono::duration<double>(segment.start->time_since_epoch()).count();
                 }
                 const double end = base + static_cast<double>(segment.count - 1) / fs;
-                x_min = std::min(x_min, base);
-                x_max = std::max(x_max, end);
+                minimum = std::min(minimum, base);
+                maximum = std::max(maximum, end);
             }
         }
+        if (rate > 0.0) padding = 0.5 / rate;
     } else {
+        bool any_samples = false;
         for (const auto &channel : data->channels) {
             if (!channel.selected || channel.display_samples.empty()) continue;
+            any_samples = true;
             const double last = static_cast<double>(channel.display_samples.size() - 1);
-            x_min = std::min(x_min, 0.0);
-            x_max = std::max(x_max, last);
+            minimum = std::min(minimum, 0.0);
+            maximum = std::max(maximum, last);
         }
+        if (!any_samples) return false;
     }
-    if (!std::isfinite(x_min) || !std::isfinite(x_max)) {
-        x_min = 0.0;
-        x_max = 1.0;
+    if (!std::isfinite(minimum) || !std::isfinite(maximum)) return false;
+    if (maximum <= minimum) {
+        const double center = minimum;
+        minimum = center - padding;
+        maximum = center + padding;
+        if (maximum <= minimum) maximum = minimum + 1.0;
     }
-    if (x_max <= x_min) x_max = x_min + 1.0;
+    x_min = minimum;
+    x_max = maximum;
+    return true;
+}
+
+void App::reset_plot_view() {
+    plot.need_reset = true;
+    plot.reset_y = true;
+    for (auto &cache : plot.cache) cache = PlotCache{};
+    double x_min = 0.0;
+    double x_max = 1.0;
+    bool time_mode = true;
+    compute_plot_data_range(x_min, x_max, time_mode);
     plot.time_mode = time_mode;
+    plot.data_x_min = x_min;
+    plot.data_x_max = x_max;
     plot.x_min = x_min;
     plot.x_max = x_max;
+}
+
+void App::refresh_plot_data_range() {
+    if (!data) {
+        reset_plot_view();
+        return;
+    }
+    double minimum = 0.0;
+    double maximum = 1.0;
+    bool time_mode = true;
+    compute_plot_data_range(minimum, maximum, time_mode);
+    const bool mode_changed = time_mode != plot.time_mode;
+    const double old_min = plot.x_min;
+    const double old_max = plot.x_max;
+    const double old_tolerance = std::max(
+        1e-12, (plot.data_x_max - plot.data_x_min) * 1e-9);
+    const bool was_showing_full_range = old_min <= plot.data_x_min + old_tolerance &&
+                                        old_max >= plot.data_x_max - old_tolerance;
+    plot.data_x_min = minimum;
+    plot.data_x_max = maximum;
+    plot.time_mode = time_mode;
+    if (mode_changed || was_showing_full_range) {
+        plot.x_min = minimum;
+        plot.x_max = maximum;
+        plot.need_reset = true;
+    } else {
+        double new_min = std::clamp(old_min, minimum, maximum);
+        double new_max = std::clamp(old_max, minimum, maximum);
+        if (!(new_max > new_min)) {
+            new_min = minimum;
+            new_max = maximum;
+        }
+        if (new_min != old_min || new_max != old_max) {
+            plot.x_min = new_min;
+            plot.x_max = new_max;
+            plot.need_reset = true;
+        }
+    }
+    plot.reset_y = true;
 }
 
 void App::poll_tasks() {
@@ -469,6 +525,9 @@ void App::poll_tasks() {
         auto result = std::move(read_result);
         if (result && result->ok) {
             data = std::move(result->data);
+            file_details_open = false;
+            current_params_open = false;
+            current_params = CurrentParamsDraft{};
             export_settings = settings.export_defaults;
             export_settings.overwrite = false;
             recompute_conversion(*data, export_settings.unit);
@@ -480,7 +539,8 @@ void App::poll_tasks() {
                              std::string(format_name(data->format)) + "，" +
                              std::to_string(data->channels.size()) + " 通道）";
             if (!data->warnings.empty())
-                status_message += "；有 " + std::to_string(data->warnings.size()) + " 条提示";
+                status_message += "；原始读取提示 " + std::to_string(data->warnings.size()) +
+                                  " 条（详见详细信息）";
         } else {
             const std::string error = result ? result->error : "未知错误";
             open_error("读取失败", error);

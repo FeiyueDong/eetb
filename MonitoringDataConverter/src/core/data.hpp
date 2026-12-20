@@ -15,7 +15,7 @@ using TimePoint = std::chrono::sys_time<std::chrono::nanoseconds>;
 enum class FileFormat { Auto, Dat, Tdms, ModifiedMseed };
 enum class Direction { Unknown, EW, NS, UD };
 enum class SampleKind { Counts, Physical, Unknown };
-enum class Quantity { Unknown, Acceleration };
+enum class Quantity { Unknown, Acceleration, Velocity, Displacement, Dimensionless };
 enum class OutputUnit { Mps2, Cmps2, G };
 
 struct TimeSegment {
@@ -28,7 +28,9 @@ struct ChannelData {
     std::string source_name;    // 文件中的通道标识
     std::string channel_code;   // 用于方向识别的原始通道代码
     Direction direction{Direction::Unknown};
+    Direction file_direction{Direction::Unknown}; // 读取时由文件确定的方向
     bool selected{true};
+    bool file_selected{true}; // 读取器给出的默认选择状态
 
     std::optional<double> sample_rate;      // Hz
     std::optional<TimePoint> start_time;    // 第一个时间段的起始时刻
@@ -36,6 +38,7 @@ struct ChannelData {
     std::optional<double> sensitivity;      // 当前生效灵敏度 count/(m/s^2)
     std::string sensitivity_origin;         // 文件 / 默认 / 手动
     Quantity quantity{Quantity::Unknown};
+    Quantity file_quantity{Quantity::Unknown}; // 文件确定的物理量（未知时允许人工确认）
     SampleKind sample_kind{SampleKind::Counts};
 
     std::vector<double> raw_samples;      // 文件中读出的原始值
@@ -72,6 +75,8 @@ std::string_view format_name(FileFormat format);
 std::optional<FileFormat> format_from_string(std::string_view text);
 std::string_view format_to_string(FileFormat format);
 std::string_view dimension_name(int dimension);
+std::string_view quantity_name(Quantity quantity);
+std::optional<Quantity> quantity_from_dimension(int dimension);
 
 std::string format_time(const TimePoint &time);       // UTC，含微秒
 std::string format_seconds(double seconds);           // 简化显示

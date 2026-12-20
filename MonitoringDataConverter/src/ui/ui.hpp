@@ -26,6 +26,9 @@ void draw_main_window(App &app);
 void draw_export_dialog(App &app);
 void draw_batch_window(App &app);
 void draw_settings_window(App &app);
+void draw_file_details_window(App &app);
+void draw_current_params_window(App &app);
+void open_current_params_dialog(App &app);
 void draw_dialogs(App &app);
 void draw_waveform_plot(App &app, Direction direction, float section_height, bool is_bottom);
 

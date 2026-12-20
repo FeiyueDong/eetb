@@ -71,19 +71,35 @@ void read_fallback(const json &read_root, const char *format_key, const std::str
         warnings.push_back("配置项 " + label + " 类型无效，已使用默认值");
         return;
     }
-    if (!format.contains("fallback_sensitivity")) return;
-    const auto &value = format.at("fallback_sensitivity");
-    if (value.is_null()) return;
-    if (!value.is_number()) {
-        warnings.push_back("配置项 " + label + ".fallback_sensitivity 类型无效，已使用默认值");
-        return;
+    bool has_value = false;
+    if (format.contains("fallback_sensitivity")) {
+        const auto &value = format.at("fallback_sensitivity");
+        if (value.is_number()) {
+            const auto number = value.get<double>();
+            if (std::isfinite(number) && number > 0.0) {
+                defaults.fallback_sensitivity = number;
+                has_value = true;
+            } else {
+                warnings.push_back("配置项 " + label + ".fallback_sensitivity 必须为正数，已忽略");
+            }
+        } else if (!value.is_null()) {
+            warnings.push_back("配置项 " + label + ".fallback_sensitivity 类型无效，已忽略");
+        }
     }
-    const auto number = value.get<double>();
-    if (!std::isfinite(number) || number <= 0.0) {
-        warnings.push_back("配置项 " + label + ".fallback_sensitivity 必须为正数，已使用默认值");
-        return;
+    // 旧配置没有 enabled 字段时按是否存在有效值推断；新配置分别管理
+    // “启用”和“有效值”，启用但未填写有效值不会自动变成有效标定参数。
+    defaults.fallback_enabled = has_value;
+    if (format.contains("fallback_enabled")) {
+        const auto &enabled = format.at("fallback_enabled");
+        if (enabled.is_boolean()) {
+            defaults.fallback_enabled = enabled.get<bool>();
+        } else {
+            warnings.push_back("配置项 " + label + ".fallback_enabled 类型无效，已按是否存在有效值推断");
+        }
     }
-    defaults.fallback_sensitivity = number;
+    if (defaults.fallback_enabled && !has_value) {
+        warnings.push_back("配置项 " + label + " 已启用备用灵敏度但未填写有效正数，读取时不会使用该值");
+    }
 }
 
 json optional_number(const std::optional<double> &value) {
@@ -248,10 +264,20 @@ bool save_settings(const std::filesystem::path &path, const AppSettings &setting
     root["paths"] = {{"last_input_dir", settings.last_input_dir},
                      {"last_output_dir", settings.last_output_dir}};
     root["read"] = {
-        {"dat", {{"fallback_sensitivity", optional_number(settings.dat.fallback_sensitivity)}}},
-        {"tdms", {{"fallback_sensitivity", optional_number(settings.tdms.fallback_sensitivity)}}},
+        {"dat", {{"fallback_enabled", settings.dat.fallback_enabled},
+                 {"fallback_sensitivity",
+                  optional_number(settings.dat.fallback_enabled ? settings.dat.fallback_sensitivity
+                                                                : std::nullopt)}}},
+        {"tdms", {{"fallback_enabled", settings.tdms.fallback_enabled},
+                  {"fallback_sensitivity",
+                   optional_number(settings.tdms.fallback_enabled ? settings.tdms.fallback_sensitivity
+                                                                  : std::nullopt)}}},
         {"modified_mseed",
-         {{"fallback_sensitivity", optional_number(settings.modified_mseed.fallback_sensitivity)}}},
+         {{"fallback_enabled", settings.modified_mseed.fallback_enabled},
+          {"fallback_sensitivity",
+           optional_number(settings.modified_mseed.fallback_enabled
+                               ? settings.modified_mseed.fallback_sensitivity
+                               : std::nullopt)}}},
     };
     root["export"] = {
         {"format", settings.export_defaults.format == ExportFormat::Csv ? "csv" : "txt"},
@@ -308,9 +334,13 @@ bool save_settings(const std::filesystem::path &path, const AppSettings &setting
 ReadOptions make_read_options(const AppSettings &settings, FileFormat format) {
     ReadOptions options;
     options.format = format;
-    options.fallback_dat = settings.dat.fallback_sensitivity;
-    options.fallback_tdms = settings.tdms.fallback_sensitivity;
-    options.fallback_mseed = settings.modified_mseed.fallback_sensitivity;
+    const auto pick = [](const FormatDefaults &defaults) -> std::optional<double> {
+        if (!defaults.fallback_enabled) return std::nullopt;
+        return defaults.fallback_sensitivity;
+    };
+    options.fallback_dat = pick(settings.dat);
+    options.fallback_tdms = pick(settings.tdms);
+    options.fallback_mseed = pick(settings.modified_mseed);
     return options;
 }
 

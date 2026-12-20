@@ -1,6 +1,7 @@
 #include "converter.hpp"
 
 #include "reader.hpp"
+#include "time_format.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -90,8 +91,12 @@ ExportPlan plan_export(const MonitorData &data, const ExportSettings &settings) 
             add_error("通道 " + channel.source_name + " 没有样本");
         }
         if (!channel.converted || channel.physical_samples.size() != channel.raw_samples.size()) {
-            if (channel.quantity != Quantity::Acceleration) {
-                add_error("通道 " + channel.source_name + " 的物理量不是已知的加速度，不能按加速度导出");
+            if (channel.quantity == Quantity::Unknown) {
+                add_error("通道 " + channel.source_name +
+                          " 的物理量未指定，不能按加速度导出（如确认是加速度，请在当前文件参数中确认）");
+            } else if (channel.quantity != Quantity::Acceleration) {
+                add_error("通道 " + channel.source_name + " 的物理量为" +
+                          std::string(quantity_name(channel.quantity)) + "，不能按加速度导出");
             } else if (!channel.sensitivity || !std::isfinite(*channel.sensitivity) ||
                        *channel.sensitivity <= 0.0) {
                 add_error("通道 " + channel.source_name +
@@ -159,9 +164,84 @@ ExportPlan plan_export(const MonitorData &data, const ExportSettings &settings) 
         }
     }
 
+    if (settings.time_column && !plan.columns.empty()) {
+        const auto &first = *plan.columns.front().channel;
+        if (first.sample_rate && *first.sample_rate > 0.0 &&
+            !choose_time_format(*first.sample_rate, first.raw_samples.size())) {
+            add_error("采样率对应的采样间隔过小或无法可靠表示，当前支持范围内不能生成时间列");
+        }
+    }
+
     plan.time_column = settings.time_column;
     plan.ok = plan.errors.empty() && !plan.columns.empty();
     return plan;
+}
+
+std::vector<std::string> current_data_issues(const MonitorData &data) {
+    std::vector<std::string> issues;
+    const auto add = [&](std::string text) { issues.push_back(std::move(text)); };
+    std::vector<const ChannelData *> selected;
+    std::map<Direction, std::size_t> direction_counts;
+    for (const auto &channel : data.channels) {
+        if (!channel.selected) continue;
+        selected.push_back(&channel);
+        if (channel.direction == Direction::Unknown) {
+            add("通道 " + channel.source_name + " 未指定方向");
+        } else {
+            ++direction_counts[channel.direction];
+        }
+        if (!channel.sample_rate || !std::isfinite(*channel.sample_rate) || *channel.sample_rate <= 0.0)
+            add("通道 " + channel.source_name + " 缺少有效采样率，时间轴将无法按时间显示");
+        if (channel.sample_kind == SampleKind::Counts) {
+            if (channel.quantity == Quantity::Acceleration) {
+                if (!channel.sensitivity || !std::isfinite(*channel.sensitivity) ||
+                    *channel.sensitivity <= 0.0)
+                    add("通道 " + channel.source_name +
+                        " 缺少有效灵敏度，无法换算为加速度（请在当前文件参数中设置）");
+            } else if (channel.quantity == Quantity::Unknown) {
+                add("通道 " + channel.source_name +
+                    " 物理量未指定；如确认是加速度，请在当前文件参数中确认物理量并设置灵敏度");
+            } else {
+                add("通道 " + channel.source_name + " 的文件物理量为" +
+                    std::string(quantity_name(channel.quantity)) + "，不能按加速度导出");
+            }
+        } else if (channel.sample_kind == SampleKind::Physical) {
+            if (channel.quantity != Quantity::Acceleration)
+                add("通道 " + channel.source_name + " 的物理量不是加速度，不能按加速度导出");
+        } else {
+            add("通道 " + channel.source_name + " 的物理量未知，不能按加速度导出");
+        }
+    }
+    if (selected.empty()) add("没有选中的通道，请打开当前文件参数选择目标通道");
+    for (const auto &[direction, count] : direction_counts) {
+        if (count > 1) {
+            add("方向 " + std::string(direction_name(direction)) + " 有 " + std::to_string(count) +
+                " 个已选通道，请修正映射或取消选择");
+        }
+    }
+    if (selected.size() > 1) {
+        const auto *first = selected.front();
+        bool consistent = true;
+        for (const auto *channel : selected) {
+            if (!channel->sample_rate || !*channel->sample_rate) consistent = false;
+            if (!first->sample_rate || !*first->sample_rate) continue;
+            if (channel->sample_rate &&
+                std::abs(*channel->sample_rate - *first->sample_rate) >
+                    1e-9 * std::max({1.0, std::abs(*channel->sample_rate),
+                                     std::abs(*first->sample_rate)}))
+                consistent = false;
+            if (channel->raw_samples.size() != first->raw_samples.size()) consistent = false;
+            if (channel->start_time.has_value() != first->start_time.has_value())
+                consistent = false;
+            else if (channel->start_time && first->start_time &&
+                     *channel->start_time != *first->start_time)
+                consistent = false;
+            if (!is_continuous_single_segment(*channel)) consistent = false;
+        }
+        if (!consistent)
+            add("所选通道的采样率、样本数、起始时间或时间连续性不一致，禁止多列导出（详见详细信息）");
+    }
+    return issues;
 }
 
 std::optional<std::string> validate_batch_naming(const BatchNaming &naming) {

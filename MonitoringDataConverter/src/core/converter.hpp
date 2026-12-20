@@ -50,6 +50,9 @@ std::string direction_order_name(const std::array<Direction, 3> &order);
 // 检查当前监控数据是否满足导出条件，并给出按配置顺序排列的通道列。
 ExportPlan plan_export(const MonitorData &data, const ExportSettings &settings);
 
+// 当前参数条件下尚未解决的通道映射/换算问题（不包含导出格式/时间列选项本身）。
+std::vector<std::string> current_data_issues(const MonitorData &data);
+
 // 批量输出文件名与安全路径检查。
 std::optional<std::string> validate_batch_naming(const BatchNaming &naming);
 std::filesystem::path make_batch_output_path(const std::filesystem::path &input, std::size_t index,

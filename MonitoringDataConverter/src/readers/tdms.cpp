@@ -511,17 +511,46 @@ MonitorData read_tdms_file(const std::filesystem::path &path, const ReadOptions 
         add_warning(data.warnings, "忽略 TDMS 非数值通道: " + skipped);
     }
 
-    auto find_parameter = [&](std::string_view path_suffix) -> std::optional<double> {
+    auto collect_parameter = [&](std::string_view path_suffix) {
+        std::vector<double> values;
         for (const auto &[object_path, acc] : accumulators) {
             if (!object_path.ends_with(path_suffix)) continue;
             for (const auto value : acc.numeric) {
-                if (std::isfinite(value) && value > 0.0) return value;
+                if (std::isfinite(value) && value > 0.0) values.push_back(value);
             }
         }
-        return std::nullopt;
+        return values;
     };
-    const auto srate = find_parameter("/'SRate'");
-    const auto sen_raw = find_parameter("/'Sen'");
+    auto distinct_count = [](std::vector<double> values) {
+        std::sort(values.begin(), values.end());
+        values.erase(std::unique(values.begin(), values.end()), values.end());
+        return values.size();
+    };
+    auto describe_values = [](const std::vector<double> &values) {
+        std::vector<double> unique = values;
+        std::sort(unique.begin(), unique.end());
+        unique.erase(std::unique(unique.begin(), unique.end()), unique.end());
+        std::string text;
+        for (std::size_t i = 0; i < unique.size(); ++i) {
+            if (i) text += "、";
+            text += format_number(unique[i], 12);
+        }
+        return text;
+    };
+    const auto srate_values = collect_parameter("/'SRate'");
+    const auto sen_values = collect_parameter("/'Sen'");
+    const auto srate = srate_values.empty() ? std::nullopt : std::optional<double>(srate_values.front());
+    const auto sen_raw = sen_values.empty() ? std::nullopt : std::optional<double>(sen_values.front());
+    if (distinct_count(srate_values) > 1)
+        add_warning(data.warnings, "TDMS 文件中出现多个不同的 SRate 值（" +
+                                       describe_values(srate_values) + "），当前使用首个有效值 " +
+                                       format_number(*srate, 12) + " Hz；请在当前文件参数中核对");
+    if (distinct_count(sen_values) > 1)
+        add_warning(data.warnings, "TDMS 文件中出现多个不同的 Sen 值（" +
+                                       describe_values(sen_values) + "），当前使用首个有效值 " +
+                                       format_number(*sen_raw, 12) +
+                                       "（灵敏度 " + format_number(*sen_raw / 100.0, 12) +
+                                       " count/(m/s²)）；请在当前文件参数中核对");
     const std::optional<double> sensitivity =
         sen_raw ? std::optional<double>(*sen_raw / 100.0) : std::nullopt;
 
@@ -574,10 +603,17 @@ MonitorData read_tdms_file(const std::filesystem::path &path, const ReadOptions 
         ChannelData channel;
         channel.source_name = object_path;
         channel.channel_code = last_path_component(object_path);
-        if (const auto dir = direction_from_channel_code(channel.channel_code)) channel.direction = *dir;
-        else add_warning(data.warnings, "通道 " + channel.source_name + " 的方向无法自动确定，请手动映射");
+        if (const auto dir = direction_from_channel_code(channel.channel_code)) {
+            channel.direction = *dir;
+            channel.file_direction = *dir;
+        } else {
+            add_warning(data.warnings, "通道 " + channel.source_name + " 的方向无法自动确定，请手动映射");
+        }
+        channel.selected = true;
+        channel.file_selected = true;
         channel.sample_kind = SampleKind::Counts;
         channel.quantity = Quantity::Acceleration;
+        channel.file_quantity = Quantity::Acceleration;
         channel.raw_samples = acc.numeric;
         channel.file_sensitivity = sensitivity;
         channel.sensitivity = sensitivity;
