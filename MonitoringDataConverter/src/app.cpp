@@ -8,6 +8,19 @@
 #include <imgui_impl_opengl3.h>
 #include <implot.h>
 
+#if defined(_WIN32)
+// Windows SDK 的 <GL/gl.h> 依赖 WINGDIAPI/APIENTRY；GLFW 3.4 会在头文件末尾撤销它
+// 为此临时定义的 WINGDIAPI。在包含 GLFW 之前先包含 <windows.h>，让 <GL/gl.h>
+// 所需的宏由 Windows SDK 提供，同时也避免 APIENTRY 被 GLFW 重复定义。
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <GLFW/glfw3.h>
 #include <nfd.h>
 
