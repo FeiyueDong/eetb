@@ -129,6 +129,16 @@ MonitorData read_monitor_file(const std::filesystem::path &path, const ReadOptio
     }
 
     recompute_conversion(data, OutputUnit::Mps2);
+    for (const auto &channel : data.channels) {
+        const auto invalid = channel.raw_validity.invalid_count();
+        if (invalid == 0) continue;
+        add_warning(data.warnings,
+                    "通道 " + channel.source_name + " 的原始样本包含 " + std::to_string(invalid) +
+                        " 个非有限值（NaN " + std::to_string(channel.raw_validity.nan_count) +
+                        "、+Inf " + std::to_string(channel.raw_validity.positive_inf_count) +
+                        "、-Inf " + std::to_string(channel.raw_validity.negative_inf_count) +
+                        "）；读取已保留原值，可查看有效样本，导出时需选择异常值处理方式");
+    }
     refresh_origin(data);
     return data;
 }

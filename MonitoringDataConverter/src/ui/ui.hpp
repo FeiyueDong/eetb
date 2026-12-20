@@ -16,6 +16,7 @@ void draw_ui(App &app);
 // 主界面共享的小部件
 bool unit_combo(const char *label, OutputUnit &unit);
 bool order_combo(const char *label, std::array<Direction, 3> &order);
+bool invalid_policy_combo(const char *label, InvalidSamplePolicy &policy);
 bool format_combo(const char *label, FileFormat &format);
 const char *batch_status_name(BatchStatus status);
 void ensure_batch_config(App &app);

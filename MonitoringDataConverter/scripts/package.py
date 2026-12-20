@@ -64,6 +64,7 @@ def collect_files(binary: Path) -> list[tuple[Path, str]]:
     for name in (
         "1.20261220_monitoring_data_converter_implementation_report.md",
         "2.20261220_monitoring_data_converter_refinement_report.md",
+        "3.20261220_monitoring_data_converter_validity_refinement_report.md",
     ):
         doc = ROOT / "docs" / "dev" / name
         if doc.is_file():

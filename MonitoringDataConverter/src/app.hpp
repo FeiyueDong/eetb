@@ -31,6 +31,8 @@ struct BatchState {
     std::atomic<std::size_t> succeeded{0};
     std::atomic<std::size_t> failed{0};
     std::atomic<std::size_t> skipped{0};
+    std::atomic<std::size_t> invalid_files{0};  // 成功导出且发生异常值替换的文件数
+    std::atomic<std::size_t> invalid_values{0}; // 异常值替换的数值单元格总数
     std::atomic<bool> running{false};
     std::atomic<bool> stop_requested{false};
     std::string current_file;
@@ -55,6 +57,7 @@ struct ExportJobResult {
     bool ok{false};
     std::string error;
     std::filesystem::path target;
+    std::size_t invalid_replaced{0};
 };
 
 struct PlotCache {

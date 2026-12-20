@@ -20,4 +20,8 @@ std::optional<TimeFormat> choose_time_format(double sample_rate, std::size_t row
 bool append_relative_time(std::string &out, std::size_t index, double sample_rate,
                           const TimeFormat &format);
 
+// 将任意时间值（秒）按定点小数位格式化，并去除小数部分无意义的尾随零；
+// 用于波形悬浮提示，不改变相对时间列的固定小数位输出。
+std::string format_time_value(double value, int decimals);
+
 } // namespace mdc

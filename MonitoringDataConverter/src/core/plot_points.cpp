@@ -41,35 +41,73 @@ void append_point(PlotSeries &series, double x, double y) {
     series.y.push_back(y);
 }
 
-void append_raw_range(PlotSeries &series, const ChannelData &channel, const TimeSegment &segment,
-                      std::size_t lo, std::size_t hi, bool time_mode,
-                      const std::optional<TimePoint> &origin) {
-    series.x.reserve(series.x.size() + (hi - lo));
-    series.y.reserve(series.y.size() + (hi - lo));
-    for (std::size_t i = lo; i < hi; ++i) {
-        append_point(series,
-                     point_x(channel, segment, i, time_mode, origin),
-                     channel.display_samples[segment.offset + i]);
+struct Bucket {
+    bool has_valid{false};
+    bool has_invalid{false};
+    std::size_t min_index{};
+    std::size_t max_index{};
+    double min_value{};
+    double max_value{};
+};
+
+void flush_line(std::vector<PlotSeries> &result, PlotSeries &line, PlotSeries &markers) {
+    if (line.x.empty()) return;
+    if (line.x.size() == 1) {
+        append_point(markers, line.x.front(), line.y.front());
+    } else {
+        result.push_back(std::move(line));
+    }
+    line = PlotSeries{};
+}
+
+void append_minmax_points(PlotSeries &series, const ChannelData &channel, const TimeSegment &segment,
+                          const Bucket &bucket, bool time_mode,
+                          const std::optional<TimePoint> &origin) {
+    const auto emit = [&](std::size_t index) {
+        append_point(series, point_x(channel, segment, index, time_mode, origin),
+                     channel.display_samples[segment.offset + index]);
+    };
+    if (bucket.min_index == bucket.max_index) {
+        emit(bucket.min_index);
+    } else if (bucket.min_index < bucket.max_index) {
+        emit(bucket.min_index);
+        emit(bucket.max_index);
+    } else {
+        emit(bucket.max_index);
+        emit(bucket.min_index);
     }
 }
 
-void append_minmax(PlotSeries &series, const ChannelData &channel, const TimeSegment &segment,
-                   std::size_t lo, std::size_t hi, bool time_mode,
+void append_raw_range(std::vector<PlotSeries> &result, const ChannelData &channel,
+                      const TimeSegment &segment, std::size_t lo, std::size_t hi, bool time_mode,
+                      const std::optional<TimePoint> &origin) {
+    PlotSeries line;
+    PlotSeries markers;
+    markers.markers_only = true;
+    line.x.reserve(hi - lo);
+    line.y.reserve(hi - lo);
+    for (std::size_t i = lo; i < hi; ++i) {
+        const double value = channel.display_samples[segment.offset + i];
+        if (!std::isfinite(value)) {
+            flush_line(result, line, markers);
+            continue;
+        }
+        append_point(line, point_x(channel, segment, i, time_mode, origin), value);
+    }
+    flush_line(result, line, markers);
+    if (!markers.x.empty()) result.push_back(std::move(markers));
+}
+
+void append_minmax(std::vector<PlotSeries> &result, const ChannelData &channel,
+                   const TimeSegment &segment, std::size_t lo, std::size_t hi, bool time_mode,
                    const std::optional<TimePoint> &origin, double x_min, double x_max,
                    int buckets) {
-    struct Bucket {
-        bool used{false};
-        std::size_t min_index{};
-        std::size_t max_index{};
-        double min_value{};
-        double max_value{};
-    };
     std::vector<Bucket> bucket_data(static_cast<std::size_t>(buckets));
     const double left = std::max(x_min, point_x(channel, segment, lo, time_mode, origin));
     const double right = std::min(x_max, point_x(channel, segment, hi - 1, time_mode, origin));
     const double span = right - left;
     if (!(span > 0.0)) {
-        append_raw_range(series, channel, segment, lo, hi, time_mode, origin);
+        append_raw_range(result, channel, segment, lo, hi, time_mode, origin);
         return;
     }
 
@@ -79,8 +117,12 @@ void append_minmax(PlotSeries &series, const ChannelData &channel, const TimeSeg
         int index = static_cast<int>(std::floor((x - left) / span * static_cast<double>(buckets)));
         index = std::clamp(index, 0, buckets - 1);
         auto &bucket = bucket_data[static_cast<std::size_t>(index)];
-        if (!bucket.used) {
-            bucket.used = true;
+        if (!std::isfinite(y)) {
+            bucket.has_invalid = true;
+            continue;
+        }
+        if (!bucket.has_valid) {
+            bucket.has_valid = true;
             bucket.min_index = bucket.max_index = i;
             bucket.min_value = bucket.max_value = y;
         } else {
@@ -95,23 +137,31 @@ void append_minmax(PlotSeries &series, const ChannelData &channel, const TimeSeg
         }
     }
 
+    PlotSeries line;
+    PlotSeries markers;
+    markers.markers_only = true;
+    line.x.reserve(static_cast<std::size_t>(buckets) * 2);
+    line.y.reserve(static_cast<std::size_t>(buckets) * 2);
+    markers.x.reserve(static_cast<std::size_t>(buckets) * 2);
+    markers.y.reserve(static_cast<std::size_t>(buckets) * 2);
     for (const auto &bucket : bucket_data) {
-        if (!bucket.used) continue;
-        const auto emit = [&](std::size_t index) {
-            append_point(series,
-                         point_x(channel, segment, index, time_mode, origin),
-                         channel.display_samples[segment.offset + index]);
-        };
-        if (bucket.min_index == bucket.max_index) {
-            emit(bucket.min_index);
-        } else if (bucket.min_index < bucket.max_index) {
-            emit(bucket.min_index);
-            emit(bucket.max_index);
-        } else {
-            emit(bucket.max_index);
-            emit(bucket.min_index);
+        if (bucket.has_invalid) {
+            // 该像素桶混有异常样本：不把桶内有效点与相邻桶连线，只以断开的
+            // 标记保留有限极值；局部放大后会回到原始点路径并准确断线。
+            flush_line(result, line, markers);
+            if (bucket.has_valid) {
+                append_minmax_points(markers, channel, segment, bucket, time_mode, origin);
+            }
+            continue;
         }
+        if (!bucket.has_valid) {
+            // 空桶仅表示该像素范围没有样本，不额外切断连续线段。
+            continue;
+        }
+        append_minmax_points(line, channel, segment, bucket, time_mode, origin);
     }
+    flush_line(result, line, markers);
+    if (!markers.x.empty()) result.push_back(std::move(markers));
 }
 } // namespace
 
@@ -149,14 +199,12 @@ std::vector<PlotSeries> build_plot_series(const ChannelData &channel, const Plot
         if (hi < count) ++hi;
         if (lo >= hi) continue;
 
-        PlotSeries series;
         if (hi - lo <= max_raw || count <= max_raw) {
-            append_raw_range(series, channel, segment, lo, hi, request.time_mode, request.origin);
+            append_raw_range(result, channel, segment, lo, hi, request.time_mode, request.origin);
         } else {
-            append_minmax(series, channel, segment, lo, hi, request.time_mode, request.origin,
+            append_minmax(result, channel, segment, lo, hi, request.time_mode, request.origin,
                           x_min, x_max, buckets);
         }
-        if (!series.x.empty()) result.push_back(std::move(series));
     }
     return result;
 }

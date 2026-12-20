@@ -26,6 +26,15 @@ std::string_view export_format_name(ExportFormat format) {
     return "CSV";
 }
 
+std::string_view invalid_policy_name(InvalidSamplePolicy policy) {
+    switch (policy) {
+        case InvalidSamplePolicy::Reject: return "拒绝导出";
+        case InvalidSamplePolicy::WriteNaN: return "使用 NaN";
+        case InvalidSamplePolicy::WriteZero: return "使用 0";
+    }
+    return "拒绝导出";
+}
+
 std::string export_extension(ExportFormat format) {
     return format == ExportFormat::Csv ? ".csv" : ".txt";
 }
@@ -105,10 +114,27 @@ ExportPlan plan_export(const MonitorData &data, const ExportSettings &settings) 
                 add_error("通道 " + channel.source_name + " 尚未完成物理量换算");
             }
         } else {
-            for (const auto value : channel.physical_samples) {
-                if (!std::isfinite(value)) {
-                    add_error("通道 " + channel.source_name + " 含有无效数值（NaN/Inf），拒绝导出");
-                    break;
+            std::size_t invalid = 0;
+            const bool stats_usable =
+                channel.display_unit == settings.unit &&
+                channel.display_validity.total_count == channel.raw_samples.size() &&
+                channel.display_samples.size() == channel.raw_samples.size();
+            if (stats_usable) {
+                invalid = channel.display_validity.invalid_count();
+            } else {
+                const double factor = output_unit_factor(settings.unit);
+                for (const double value : channel.physical_samples) {
+                    if (!std::isfinite(value * factor)) ++invalid;
+                }
+            }
+            if (invalid > 0) {
+                plan.invalid_sample_count += invalid;
+                plan.invalid_channel_names.push_back(channel.source_name);
+                if (settings.invalid_policy == InvalidSamplePolicy::Reject) {
+                    add_error("通道 " + channel.source_name + " 的当前输出包含 " +
+                              std::to_string(invalid) +
+                              " 个无效数值（NaN/Inf），异常值处理为“拒绝导出”，拒绝导出；"
+                              "请在异常值处理中选择“使用 NaN”或“使用 0”");
                 }
             }
         }
@@ -210,6 +236,22 @@ std::vector<std::string> current_data_issues(const MonitorData &data) {
                 add("通道 " + channel.source_name + " 的物理量不是加速度，不能按加速度导出");
         } else {
             add("通道 " + channel.source_name + " 的物理量未知，不能按加速度导出");
+        }
+        const auto invalid = channel.display_validity.invalid_count();
+        if (invalid > 0) {
+            std::size_t converted_invalid = 0;
+            if (channel.raw_validity.invalid_count() < invalid)
+                converted_invalid = invalid - channel.raw_validity.invalid_count();
+            std::string issue = "通道 " + channel.source_name + " 的当前输出包含 " +
+                                std::to_string(invalid) + " 个无效样本（NaN " +
+                                std::to_string(channel.display_validity.nan_count) + "、+Inf " +
+                                std::to_string(channel.display_validity.positive_inf_count) +
+                                "、-Inf " +
+                                std::to_string(channel.display_validity.negative_inf_count) + "）";
+            if (converted_invalid > 0)
+                issue += "，其中换算新增 " + std::to_string(converted_invalid) + " 个";
+            issue += "；请在导出时选择异常值处理方式，或取消选择该通道";
+            add(std::move(issue));
         }
     }
     if (selected.empty()) add("没有选中的通道，请打开当前文件参数选择目标通道");

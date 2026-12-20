@@ -24,6 +24,25 @@ struct TimeSegment {
     std::size_t count{};
 };
 
+struct SampleValidity {
+    std::size_t total_count{};
+    std::size_t nan_count{};
+    std::size_t positive_inf_count{};
+    std::size_t negative_inf_count{};
+    bool has_finite{false};
+    double finite_min{};
+    double finite_max{};
+
+    [[nodiscard]] std::size_t invalid_count() const noexcept {
+        return nan_count + positive_inf_count + negative_inf_count;
+    }
+
+    [[nodiscard]] std::size_t finite_count() const noexcept {
+        const auto invalid = invalid_count();
+        return total_count > invalid ? total_count - invalid : 0;
+    }
+};
+
 struct ChannelData {
     std::string source_name;    // 文件中的通道标识
     std::string channel_code;   // 用于方向识别的原始通道代码
@@ -48,6 +67,10 @@ struct ChannelData {
 
     std::vector<TimeSegment> segments;
     bool continuous{true};
+
+    SampleValidity raw_validity;     // 文件中原始样本的统计
+    SampleValidity display_validity; // 当前显示/导出单位下的统计
+    OutputUnit display_unit{OutputUnit::Mps2};
 
     std::uint64_t version{1};
 };
@@ -79,6 +102,7 @@ std::string_view quantity_name(Quantity quantity);
 std::optional<Quantity> quantity_from_dimension(int dimension);
 
 std::string format_time(const TimePoint &time);       // UTC，含微秒
+std::string format_time_trimmed(const TimePoint &time); // UTC，保留有效小数并去尾零
 std::string format_seconds(double seconds);           // 简化显示
 std::string format_number(double value, int digits = 6);
 

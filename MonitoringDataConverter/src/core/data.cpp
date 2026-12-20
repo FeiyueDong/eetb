@@ -18,6 +18,48 @@ std::string upper_ascii(std::string_view text) {
     });
     return out;
 }
+
+void classify_samples(SampleValidity &validity, const std::vector<double> &values) {
+    validity = SampleValidity{};
+    validity.total_count = values.size();
+    for (const double value : values) {
+        if (std::isnan(value)) {
+            ++validity.nan_count;
+        } else if (std::isinf(value)) {
+            if (value > 0.0)
+                ++validity.positive_inf_count;
+            else
+                ++validity.negative_inf_count;
+        } else {
+            if (!validity.has_finite) {
+                validity.has_finite = true;
+                validity.finite_min = value;
+                validity.finite_max = value;
+            } else {
+                validity.finite_min = std::min(validity.finite_min, value);
+                validity.finite_max = std::max(validity.finite_max, value);
+            }
+        }
+    }
+}
+
+void add_sample(SampleValidity &validity, double value) {
+    if (std::isnan(value)) {
+        ++validity.nan_count;
+    } else if (std::isinf(value)) {
+        if (value > 0.0)
+            ++validity.positive_inf_count;
+        else
+            ++validity.negative_inf_count;
+    } else if (!validity.has_finite) {
+        validity.has_finite = true;
+        validity.finite_min = value;
+        validity.finite_max = value;
+    } else {
+        validity.finite_min = std::min(validity.finite_min, value);
+        validity.finite_max = std::max(validity.finite_max, value);
+    }
+}
 } // namespace
 
 std::string_view direction_name(Direction direction) {
@@ -184,11 +226,51 @@ std::string format_time(const TimePoint &time) {
     return buffer;
 }
 
+std::string format_time_trimmed(const TimePoint &time) {
+    using namespace std::chrono;
+    const auto day = floor<days>(time);
+    const year_month_day date{day};
+    const hh_mm_ss<nanoseconds> clock{time - day};
+    if (!date.ok()) return "未知";
+    const auto year = static_cast<int>(date.year());
+    const auto month = static_cast<unsigned>(date.month());
+    const auto dom = static_cast<unsigned>(date.day());
+    auto fraction = clock.subseconds().count();
+    if (fraction < 0) fraction = -fraction;
+    char buffer[96];
+    const int prefix = std::snprintf(buffer, sizeof(buffer), "%04d-%02u-%02u %02d:%02d:%02d",
+                                     year, month, dom,
+                                     static_cast<int>(clock.hours().count()),
+                                     static_cast<int>(clock.minutes().count()),
+                                     static_cast<int>(clock.seconds().count()));
+    if (prefix <= 0) return "未知";
+    std::string text(buffer, static_cast<std::size_t>(prefix));
+    if (fraction != 0) {
+        char fraction_buffer[16];
+        const int written = std::snprintf(fraction_buffer, sizeof(fraction_buffer), "%09lld",
+                                          static_cast<long long>(fraction));
+        if (written <= 0) return "未知";
+        std::string digits(fraction_buffer, static_cast<std::size_t>(written));
+        while (!digits.empty() && digits.back() == '0') digits.pop_back();
+        if (!digits.empty()) {
+            text.push_back('.');
+            text += digits;
+        }
+    }
+    text += " UTC";
+    return text;
+}
+
 void recompute_channel(ChannelData &channel, OutputUnit unit) {
     const auto count = channel.raw_samples.size();
+    channel.display_unit = unit;
     channel.physical_samples.clear();
-    channel.display_samples.resize(count);
+    channel.display_samples.clear();
     channel.converted = false;
+    channel.raw_validity = SampleValidity{};
+    channel.raw_validity.total_count = count;
+    channel.display_validity = SampleValidity{};
+    channel.display_validity.total_count = count;
 
     const bool can_convert =
         channel.sample_kind == SampleKind::Counts && channel.quantity == Quantity::Acceleration &&
@@ -196,23 +278,35 @@ void recompute_channel(ChannelData &channel, OutputUnit unit) {
     if (can_convert) {
         channel.physical_samples.resize(count);
         const double scale = 1.0 / *channel.sensitivity;
+        const auto &raw = channel.raw_samples;
+        auto &validity = channel.raw_validity;
         for (std::size_t i = 0; i < count; ++i) {
-            const double value = channel.raw_samples[i] * scale;
-            channel.physical_samples[i] = value;
+            const double value = raw[i];
+            add_sample(validity, value);
+            channel.physical_samples[i] = value * scale;
         }
         channel.converted = true;
     } else if (channel.sample_kind == SampleKind::Physical && channel.quantity == Quantity::Acceleration) {
-        channel.physical_samples.assign(channel.raw_samples.begin(), channel.raw_samples.end());
+        channel.physical_samples.resize(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            channel.physical_samples[i] = channel.raw_samples[i];
+            add_sample(channel.raw_validity, channel.raw_samples[i]);
+        }
         channel.converted = true;
+    } else {
+        channel.display_samples = channel.raw_samples;
+        classify_samples(channel.raw_validity, channel.raw_samples);
+        channel.display_validity = channel.raw_validity;
     }
 
     if (channel.converted) {
         const double factor = output_unit_factor(unit);
+        channel.display_samples.resize(count);
+        auto &validity = channel.display_validity;
         for (std::size_t i = 0; i < count; ++i) {
             channel.display_samples[i] = channel.physical_samples[i] * factor;
+            add_sample(validity, channel.display_samples[i]);
         }
-    } else {
-        channel.display_samples = channel.raw_samples;
     }
     ++channel.version;
     if (channel.version == 0) channel.version = 1;

@@ -91,8 +91,10 @@ bool replace_file(const std::filesystem::path &temp, const std::filesystem::path
 } // namespace
 
 bool write_text_export(const MonitorData &data, const ExportSettings &settings,
-                       const std::filesystem::path &target, std::string &error) {
+                       const std::filesystem::path &target, std::string &error,
+                       std::size_t *invalid_replaced) {
     error.clear();
+    if (invalid_replaced) *invalid_replaced = 0;
     const auto plan = plan_export(data, settings);
     if (!plan.ok) {
         error = join_errors(plan.errors);
@@ -183,6 +185,7 @@ bool write_text_export(const MonitorData &data, const ExportSettings &settings,
     std::string time_text;
     std::string previous_time_text;
     bool has_previous_time = false;
+    std::size_t replaced = 0;
     for (std::size_t row = 0; row < row_count; ++row) {
         for (std::size_t c = 0; c < columns.size(); ++c) {
             if (c) buffer.push_back(delimiter);
@@ -192,9 +195,25 @@ bool write_text_export(const MonitorData &data, const ExportSettings &settings,
                 return false;
             }
             const double value = channel.physical_samples[row] * factor;
-            if (!append_number(buffer, value, settings.precision)) {
+            if (!std::isfinite(value)) {
+                switch (settings.invalid_policy) {
+                    case InvalidSamplePolicy::Reject:
+                        error = "通道 " + channel.source_name + " 第 " +
+                                std::to_string(row + 1) +
+                                " 个样本为无效数值（NaN/Inf），异常值处理为“拒绝导出”";
+                        return false;
+                    case InvalidSamplePolicy::WriteNaN:
+                        buffer += "NaN";
+                        ++replaced;
+                        break;
+                    case InvalidSamplePolicy::WriteZero:
+                        buffer += "0";
+                        ++replaced;
+                        break;
+                }
+            } else if (!append_number(buffer, value, settings.precision)) {
                 error = "通道 " + channel.source_name + " 第 " + std::to_string(row + 1) +
-                        " 个样本无法写入（无效数值或格式化失败）";
+                        " 个样本无法写入（格式化失败）";
                 return false;
             }
         }
@@ -241,6 +260,7 @@ bool write_text_export(const MonitorData &data, const ExportSettings &settings,
     }
     if (!replace_file(temp, target, settings.overwrite, error)) return false;
     guard.committed = true;
+    if (invalid_replaced) *invalid_replaced = replaced;
     return true;
 }
 

@@ -156,6 +156,32 @@ void draw_export_preview(App &app, const ExportPlan &plan) {
     } else {
         ImGui::TextDisabled("时间列默认关闭（启用时位于最后一列，小数位数自动适配采样间隔）。");
     }
+    if (plan.invalid_sample_count > 0) {
+        std::string affected;
+        for (std::size_t i = 0; i < plan.invalid_channel_names.size(); ++i) {
+            if (i) affected += "、";
+            affected += plan.invalid_channel_names[i];
+        }
+        const std::string summary =
+            "所选通道当前输出包含 " + std::to_string(plan.invalid_sample_count) +
+            " 个异常样本，涉及 " + std::to_string(plan.invalid_channel_names.size()) +
+            " 个通道（" + affected + "）。";
+        switch (app.export_settings.invalid_policy) {
+            case InvalidSamplePolicy::Reject:
+                ImGui::TextColored(ImVec4(0.8f, 0.45f, 0.1f, 1.0f),
+                                   "%s当前处理方式为“拒绝导出”，需选择“使用 NaN”或“使用 0”后方可导出。",
+                                   summary.c_str());
+                break;
+            case InvalidSamplePolicy::WriteNaN:
+                ImGui::TextWrapped("%s将把上述 %zu 个无效数值在文本中写为 NaN；原始数据、物理量和时间轴不变。",
+                                   summary.c_str(), plan.invalid_sample_count);
+                break;
+            case InvalidSamplePolicy::WriteZero:
+                ImGui::TextWrapped("%s将把上述 %zu 个无效数值在文本中写为 0；这些 0 不代表真实测量值，原始数据不变。",
+                                   summary.c_str(), plan.invalid_sample_count);
+                break;
+        }
+    }
     if (!plan.ok) {
         ImGui::Spacing();
         ImGui::TextColored(ImVec4(0.85f, 0.25f, 0.2f, 1.0f), "当前不满足导出条件：");
@@ -204,6 +230,31 @@ bool order_combo(const char *label, std::array<Direction, 3> &order) {
             if (selected) ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
+    }
+    return changed;
+}
+
+bool invalid_policy_combo(const char *label, InvalidSamplePolicy &policy) {
+    const char *items[] = {"拒绝导出（默认）", "使用 NaN", "使用 0"};
+    int current = 0;
+    switch (policy) {
+        case InvalidSamplePolicy::Reject: current = 0; break;
+        case InvalidSamplePolicy::WriteNaN: current = 1; break;
+        case InvalidSamplePolicy::WriteZero: current = 2; break;
+    }
+    bool changed = false;
+    if (ImGui::Combo(label, &current, items, 3)) {
+        const InvalidSamplePolicy next = current == 0 ? InvalidSamplePolicy::Reject
+                                                      : current == 1 ? InvalidSamplePolicy::WriteNaN
+                                                                     : InvalidSamplePolicy::WriteZero;
+        changed = next != policy;
+        policy = next;
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("仅作用于通道数值单元格：不会修改原始数据、样本数量、索引或时间轴，也不是数据修复。\n"
+                          "拒绝导出（默认）：存在非有限值时拒绝生成正式文件。\n"
+                          "使用 NaN：所有 NaN/+Inf/-Inf 写为文本 NaN。\n"
+                          "使用 0：所有 NaN/+Inf/-Inf 写为文本 0，可能被误认为真实零响应。");
     }
     return changed;
 }
@@ -288,6 +339,8 @@ void ensure_batch_config(App &app) {
 void open_export_dialog(App &app) {
     if (!app.data) return;
     app.export_settings.overwrite = false;
+    // 异常值替换许可是任务级配置：每次新导出任务默认拒绝，不沿用上一次的选择。
+    app.export_settings.invalid_policy = InvalidSamplePolicy::Reject;
     std::filesystem::path directory = app.data->source.parent_path();
     if (!app.settings.last_output_dir.empty()) {
         const auto last = path_from_utf8(app.settings.last_output_dir);
@@ -375,6 +428,8 @@ void draw_export_dialog(App &app) {
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("默认 17 位，足以往返保留 double；仅作用于通道数值，不影响时间列小数位数。");
     }
+    invalid_policy_combo("异常值处理", settings.invalid_policy);
+    ImGui::TextDisabled("仅影响导出文本中的通道数值单元格；不会删除样本、修改时间轴或修复原始数据。");
 
     ImGui::Spacing();
     ImGui::TextUnformatted("保存路径");
@@ -487,6 +542,8 @@ void draw_main_window(App &app) {
     ImGui::SameLine();
     if (ImGui::Button("批量转换")) {
         ensure_batch_config(app);
+        // 每个批量任务默认重新选择“拒绝导出”，避免自动沿用上一次的替换许可。
+        app.batch_config.export_settings.invalid_policy = InvalidSamplePolicy::Reject;
         app.batch_dialog_open = true;
     }
     ImGui::SameLine();

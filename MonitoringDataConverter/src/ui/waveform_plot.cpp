@@ -1,12 +1,16 @@
 #include "ui.hpp"
 
+#include "../core/time_format.hpp"
+
 #include <imgui.h>
 #include <implot.h>
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 
 namespace mdc::ui {
@@ -34,6 +38,36 @@ const TimeSegment *find_segment(const ChannelData &channel, std::size_t index, s
         }
     }
     return nullptr;
+}
+
+int time_offset_decimals(const TimePoint::duration &delta) {
+    auto total_ns = delta.count();
+    auto fraction = total_ns % 1'000'000'000LL;
+    if (fraction < 0) fraction = -fraction;
+    int digits = 9;
+    while (digits > 0 && fraction % 10 == 0) {
+        fraction /= 10;
+        --digits;
+    }
+    return digits;
+}
+
+std::string hover_relative_time(const ChannelData &channel, const TimeSegment &segment, double x,
+                                const std::optional<TimePoint> &origin) {
+    const auto format = choose_time_format(*channel.sample_rate, channel.raw_samples.size());
+    if (!format) return format_seconds(x) + " s";
+    int decimals = format->decimals;
+    if (segment.start) {
+        const TimePoint reference = origin ? *origin : TimePoint{};
+        decimals = std::max(decimals, time_offset_decimals(*segment.start - reference));
+    }
+    decimals = std::min(decimals, 12);
+    return format_time_value(x, decimals) + " s";
+}
+
+std::string invalid_value_name(double value) {
+    if (std::isnan(value)) return "NaN";
+    return value > 0.0 ? "+Inf" : "-Inf";
 }
 } // namespace
 
@@ -91,7 +125,21 @@ void draw_waveform_plot(App &app, Direction direction, float section_height, boo
                               ImPlotFlags_NoBoxSelect | ImPlotFlags_NoMouseText;
     if (app.plot.need_reset)
         ImPlot::SetNextAxisLimits(ImAxis_X1, app.plot.x_min, app.plot.x_max, ImPlotCond_Always);
-    if (app.plot.reset_y) ImPlot::SetNextAxisToFit(ImAxis_Y1);
+    const SampleValidity &validity = channel->display_validity;
+    if (app.plot.reset_y) {
+        if (!validity.has_finite) {
+            // 全部样本无效或没有样本时仍保留有效横轴，纵轴使用明确的空图范围。
+            ImPlot::SetNextAxisLimits(ImAxis_Y1, -1.0, 1.0, ImPlotCond_Always);
+        } else if (validity.finite_count() == 1) {
+            // 单个有效点需要显式范围才可见，避免自动适配得到退化区间。
+            const double center = validity.finite_min;
+            const double padding = std::max(std::abs(center) * 0.1, 1e-6);
+            ImPlot::SetNextAxisLimits(ImAxis_Y1, center - padding, center + padding,
+                                      ImPlotCond_Always);
+        } else {
+            ImPlot::SetNextAxisToFit(ImAxis_Y1);
+        }
+    }
 
     const char *x_label = is_bottom ? (uses_time ? "相对时间 (s)" : "样本索引") : nullptr;
     const char *y_label = nullptr;
@@ -142,10 +190,21 @@ void draw_waveform_plot(App &app, Direction direction, float section_height, boo
         ImPlot::PushStyleColor(ImPlotCol_Line, color);
         for (const auto &series : cache.series) {
             if (series.x.empty()) continue;
-            ImPlot::PlotLine("##wave", series.x.data(), series.y.data(),
-                             static_cast<int>(series.x.size()));
+            if (series.markers_only || series.x.size() == 1) {
+                ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 3.0f, color, 1.0f, color);
+                ImPlot::PlotScatter("##wave_points", series.x.data(), series.y.data(),
+                                    static_cast<int>(series.x.size()));
+            } else {
+                ImPlot::PlotLine("##wave", series.x.data(), series.y.data(),
+                                 static_cast<int>(series.x.size()));
+            }
         }
         ImPlot::PopStyleColor();
+        if (!validity.has_finite) {
+            const double center_x = (x_min + x_max) * 0.5;
+            const double center_y = (limits.Y.Min + limits.Y.Max) * 0.5;
+            ImPlot::PlotText("无有效样本", center_x, center_y);
+        }
 
         if (ImPlot::IsPlotHovered()) {
             const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
@@ -157,33 +216,48 @@ void draw_waveform_plot(App &app, Direction direction, float section_height, boo
                     const double x =
                         plot_x_at(*channel, *segment, local, uses_time, data.origin);
                     const double y = channel->display_samples[*index];
+                    const bool finite_value = std::isfinite(y);
                     ImPlot::SetNextLineStyle(ImVec4(color.x, color.y, color.z, 0.55f), 1.0f);
                     ImPlot::PlotInfLines("##hoverline", &x, 1);
-                    ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 4.0f, color, 1.0f,
-                                               ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-                    ImPlot::PushStyleColor(ImPlotCol_MarkerFill, color);
-                    ImPlot::PlotScatter("##hover", &x, &y, 1);
-                    ImPlot::PopStyleColor();
+                    if (finite_value) {
+                        ImPlot::SetNextMarkerStyle(ImPlotMarker_Circle, 4.0f, color, 1.0f,
+                                                   ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                        ImPlot::PushStyleColor(ImPlotCol_MarkerFill, color);
+                        ImPlot::PlotScatter("##hover", &x, &y, 1);
+                        ImPlot::PopStyleColor();
+                    }
                     ImGui::BeginTooltip();
-                    ImGui::TextUnformatted(channel->source_name.c_str());
+                    ImGui::Text("%s · %s", label.c_str(), channel->source_name.c_str());
+                    const char *quantity_label =
+                        channel->converted
+                            ? "加速度"
+                            : (channel->sample_kind == SampleKind::Counts ? "原始计数" : "原始数据");
+                    if (finite_value) {
+                        std::string value_text = format_number(y, 9);
+                        if (channel->converted) {
+                            value_text += " ";
+                            value_text += output_unit_name(app.export_settings.unit);
+                        }
+                        ImGui::Text("%s：%s", quantity_label, value_text.c_str());
+                    } else {
+                        ImGui::Text("%s：%s（无效样本）", quantity_label,
+                                    invalid_value_name(y).c_str());
+                    }
                     if (uses_time) {
-                        ImGui::Text("相对时间: %.6f s", x);
+                        ImGui::Text("相对时间：%s",
+                                    hover_relative_time(*channel, *segment, x, data.origin).c_str());
                         if (segment->start) {
                             const auto offset_ns = static_cast<std::int64_t>(std::llround(
                                 static_cast<double>(local) / *channel->sample_rate * 1e9));
                             const auto absolute =
                                 *segment->start + std::chrono::nanoseconds{offset_ns};
-                            ImGui::Text("绝对时间: %s", format_time(absolute).c_str());
+                            ImGui::Text("绝对时间：%s",
+                                        format_time_trimmed(absolute).c_str());
+                        } else {
+                            ImGui::TextUnformatted("绝对时间：未知");
                         }
-                    } else {
-                        ImGui::Text("样本索引: %zu", *index);
                     }
-                    const std::string unit_text =
-                        channel->converted
-                            ? std::string(output_unit_name(app.export_settings.unit))
-                            : std::string("计数（未换算）");
-                    ImGui::Text("数值: %.9g %s", y, unit_text.c_str());
-                    ImGui::Text("全局样本索引: %zu", *index);
+                    ImGui::Text("采样点编号：%zu", *index + 1);
                     ImGui::EndTooltip();
                 }
             }

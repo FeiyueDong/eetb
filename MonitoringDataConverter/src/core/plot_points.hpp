@@ -11,6 +11,7 @@ namespace mdc {
 struct PlotSeries {
     std::vector<double> x;
     std::vector<double> y;
+    bool markers_only{false}; // true 表示这些点是相互断开的有效样本，只绘制标记不连线
 };
 
 struct PlotRequest {
@@ -27,7 +28,9 @@ double plot_x_at(const ChannelData &channel, const TimeSegment &segment, std::si
                  bool time_mode, const std::optional<TimePoint> &origin);
 
 // 根据可见区间生成绘图点：可见点数较少时直接返回原始点，否则按像素列做
-// Min-Max 显示降采样；每个时间段单独返回，不跨间断连线。
+// Min-Max 显示降采样；每个时间段单独返回，不跨间断连线。非有限样本不参与
+// 极值比较，并在相邻有效区间之间断开；markers_only 系列用于无法连线但应显示
+// 的有效点。
 std::vector<PlotSeries> build_plot_series(const ChannelData &channel, const PlotRequest &request);
 
 // 查找横轴位置对应的实际样本（供悬停显示使用），返回全局样本索引。

@@ -20,6 +20,21 @@ using helpers::parse_positive_number;
 using helpers::summarize_file;
 using helpers::trim_text;
 
+std::string validity_text(const SampleValidity &validity) {
+    if (validity.total_count == 0) return "无样本";
+    std::string text = "NaN " + std::to_string(validity.nan_count) + " · +Inf " +
+                       std::to_string(validity.positive_inf_count) + " · -Inf " +
+                       std::to_string(validity.negative_inf_count) + " · 共 " +
+                       std::to_string(validity.invalid_count());
+    if (validity.invalid_count() > 0) {
+        text += "（" + format_number(static_cast<double>(validity.invalid_count()) * 100.0 /
+                                         static_cast<double>(validity.total_count),
+                                     3) +
+                "%）";
+    }
+    return text;
+}
+
 std::optional<double> format_fallback_sensitivity(const AppSettings &settings, FileFormat format) {
     const FormatDefaults *defaults = nullptr;
     switch (format) {
@@ -252,7 +267,7 @@ void draw_file_details_window(App &app) {
         }
         if (ImGui::BeginTabItem("通道信息")) {
             const float table_height = std::max(120.0f, ImGui::GetContentRegionAvail().y);
-            if (ImGui::BeginTable("##detail_channels", 10,
+            if (ImGui::BeginTable("##detail_channels", 12,
                                   ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
                                       ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY,
                                   ImVec2(0.0f, table_height))) {
@@ -263,6 +278,8 @@ void draw_file_details_window(App &app) {
                 ImGui::TableSetupColumn("采样率", ImGuiTableColumnFlags_WidthFixed, 90.0f);
                 ImGui::TableSetupColumn("起始时间", ImGuiTableColumnFlags_WidthFixed, 210.0f);
                 ImGui::TableSetupColumn("样本数", ImGuiTableColumnFlags_WidthFixed, 84.0f);
+                ImGui::TableSetupColumn("原始样本异常", ImGuiTableColumnFlags_WidthFixed, 250.0f);
+                ImGui::TableSetupColumn("当前输出异常", ImGuiTableColumnFlags_WidthFixed, 250.0f);
                 ImGui::TableSetupColumn("文件灵敏度", ImGuiTableColumnFlags_WidthFixed, 120.0f);
                 ImGui::TableSetupColumn("生效灵敏度", ImGuiTableColumnFlags_WidthFixed, 120.0f);
                 ImGui::TableSetupColumn("来源", ImGuiTableColumnFlags_WidthFixed, 62.0f);
@@ -283,6 +300,10 @@ void draw_file_details_window(App &app) {
                                                               : "未知");
                     ImGui::TableNextColumn();
                     ImGui::Text("%zu", channel.raw_samples.size());
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(validity_text(channel.raw_validity).c_str());
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted(validity_text(channel.display_validity).c_str());
                     ImGui::TableNextColumn();
                     ImGui::TextUnformatted(channel.file_sensitivity
                                                 ? format_exact_number(*channel.file_sensitivity).c_str()

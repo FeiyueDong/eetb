@@ -248,6 +248,9 @@ void draw_batch_window(App &app) {
     if (order_combo("通道顺序", config.export_settings.order)) config_changed = true;
     if (ImGui::SliderInt("数值精度（有效数字）", &config.export_settings.precision, 1, 17))
         config_changed = true;
+    if (invalid_policy_combo("异常值处理", config.export_settings.invalid_policy))
+        config_changed = true;
+    ImGui::TextDisabled("作用于本次全部文件；未选 NaN/0 时含异常值的文件将失败并继续后续文件。");
 
     ImGui::Spacing();
     ImGui::TextUnformatted("输出目录");
@@ -300,9 +303,15 @@ void draw_batch_window(App &app) {
         const auto succeeded = app.batch_state->succeeded.load();
         const auto failed = app.batch_state->failed.load();
         const auto skipped = app.batch_state->skipped.load();
+        const auto invalid_files = app.batch_state->invalid_files.load();
+        const auto invalid_values = app.batch_state->invalid_values.load();
         const auto not_run = total > processed ? total - processed : 0;
         ImGui::Text("进度：%zu / %zu    成功 %zu    失败 %zu    跳过 %zu    未执行 %zu", processed,
                     total, succeeded, failed, skipped, not_run);
+        if (invalid_files > 0) {
+            ImGui::TextDisabled("含异常值并已转换 %zu 个文件，共替换 %zu 个数值单元格",
+                                invalid_files, invalid_values);
+        }
         if (running) {
             ImGui::SameLine();
             if (app.batch_state->stop_requested.load())

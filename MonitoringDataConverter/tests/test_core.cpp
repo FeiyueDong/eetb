@@ -8,6 +8,7 @@
 #include "writers/text.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -80,6 +81,12 @@ const ChannelData &channel_by_code(const MonitorData &data, std::string_view cod
     throw std::runtime_error("missing channel " + std::string(code));
 }
 
+ChannelData &channel_by_code(MonitorData &data, std::string_view code) {
+    for (auto &channel : data.channels)
+        if (channel.channel_code == code) return channel;
+    throw std::runtime_error("missing channel " + std::string(code));
+}
+
 void check_stats(const ChannelData &channel, std::size_t count, const std::vector<double> &first,
                  const std::vector<double> &last, long long sum, double minimum, double maximum,
                  const std::string &label) {
@@ -132,6 +139,63 @@ MonitorData make_data(std::vector<ChannelData> channels, const fs::path &source)
     data.channels = std::move(channels);
     refresh_origin(data);
     return data;
+}
+
+void append_le32(std::vector<std::uint8_t> &bytes, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i) bytes.push_back(static_cast<std::uint8_t>((value >> (i * 8)) & 0xFF));
+}
+
+void append_le64(std::vector<std::uint8_t> &bytes, std::uint64_t value) {
+    for (int i = 0; i < 8; ++i) bytes.push_back(static_cast<std::uint8_t>((value >> (i * 8)) & 0xFF));
+}
+
+void append_tdms_string(std::vector<std::uint8_t> &bytes, std::string_view text) {
+    append_le32(bytes, static_cast<std::uint32_t>(text.size()));
+    bytes.insert(bytes.end(), text.begin(), text.end());
+}
+
+void append_tdms_f64(std::vector<std::uint8_t> &bytes, double value) {
+    append_le64(bytes, std::bit_cast<std::uint64_t>(value));
+}
+
+void write_tdms_with_nonfinite(const fs::path &path) {
+    std::vector<std::uint8_t> metadata;
+    append_le32(metadata, 5); // SRate、Sen、N、E、Z
+    const auto add_object = [&](std::string_view name, std::uint64_t count) {
+        append_tdms_string(metadata, name);
+        append_le32(metadata, 20); // 原始数据索引长度
+        append_le32(metadata, 0x0A); // Float64
+        append_le32(metadata, 1);    // 一维
+        append_le64(metadata, count);
+        append_le32(metadata, 0); // 无属性
+    };
+    add_object("/'Parmt'/'SRate'", 1);
+    add_object("/'Parmt'/'Sen'", 1);
+    add_object("/'Data'/'N'", 5);
+    add_object("/'Data'/'E'", 5);
+    add_object("/'Data'/'Z'", 5);
+
+    std::vector<std::uint8_t> raw;
+    append_tdms_f64(raw, 100.0);     // Hz
+    append_tdms_f64(raw, 200000.0);  // Sen = 灵敏度 × 100
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double positive_inf = std::numeric_limits<double>::infinity();
+    const double negative_inf = -std::numeric_limits<double>::infinity();
+    for (const double value : {1.0, nan, positive_inf, negative_inf, 5.0})
+        append_tdms_f64(raw, value);
+    for (const double value : {2.0, 3.0, 4.0, 5.0, 6.0}) append_tdms_f64(raw, value);
+    for (const double value : {3.0, 4.0, 5.0, 6.0, 7.0}) append_tdms_f64(raw, value);
+
+    std::vector<std::uint8_t> file;
+    file.insert(file.end(), {'T', 'D', 'S', 'm'});
+    append_le32(file, 0x0E); // 元数据 + 新对象列表 + 原始数据
+    append_le32(file, 4713);
+    append_le64(file, metadata.size() + raw.size()); // 段负载大小
+    append_le64(file, metadata.size());              // 原始数据在负载内的偏移
+    file.insert(file.end(), metadata.begin(), metadata.end());
+    file.insert(file.end(), raw.begin(), raw.end());
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(file.data()), static_cast<std::streamsize>(file.size()));
 }
 
 void test_sit_fixture(const fs::path &project_dir) {
@@ -579,6 +643,143 @@ void test_plot_points(const fs::path &data_dir) {
           "hover after gap");
 }
 
+void test_invalid_plot_points(const fs::path &temp) {
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        MonitorData data = make_data(
+            {make_channel("EW", Direction::EW, {1, 2, nan, 4, 5}, 1.0, 2.0)},
+            temp / "plot_invalid.dat");
+        const auto &channel = data.channels[0];
+        PlotRequest request;
+        request.x_min = 0.0;
+        request.x_max = 4.0;
+        request.time_mode = false;
+        request.pixel_width = 100;
+        request.max_raw_points = 5000;
+        const auto series = build_plot_series(channel, request);
+        check(series.size() == 2, "nonfinite sample splits raw series");
+        for (const auto &item : series) {
+            check(std::all_of(item.y.begin(), item.y.end(),
+                              [](double value) { return std::isfinite(value); }),
+                  "raw plot series finite");
+            check(!item.markers_only, "raw valid runs are lines");
+            for (std::size_t i = 1; i < item.x.size(); ++i)
+                check(item.x[i] > item.x[i - 1], "raw invalid plot order");
+        }
+        check(series[0].x.back() == 1.0 && series[1].x.front() == 3.0,
+              "raw plot does not bridge invalid sample");
+        check(nearest_visible_sample(channel, 2.0, false, data.origin) == 2,
+              "hover can locate invalid actual sample");
+    }
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        MonitorData data = make_data(
+            {make_channel("EW", Direction::EW, {nan, 5.0, nan}, 1.0, 2.0)},
+            temp / "plot_single_valid.dat");
+        const auto series = build_plot_series(
+            data.channels[0], PlotRequest{0.0, 2.0, false, std::nullopt, 100, 5000});
+        check(series.size() == 1 && series[0].markers_only && series[0].x.size() == 1 &&
+                  series[0].x[0] == 1.0 && series[0].y[0] == 5.0,
+              "single valid point preserved as marker");
+    }
+    {
+        const auto nan = std::numeric_limits<double>::quiet_NaN();
+        const auto positive_inf = std::numeric_limits<double>::infinity();
+        const auto negative_inf = -std::numeric_limits<double>::infinity();
+        MonitorData data = make_data(
+            {make_channel("EW", Direction::EW, {nan, positive_inf, negative_inf}, 1.0, 2.0)},
+            temp / "plot_all_invalid.dat");
+        check(build_plot_series(data.channels[0],
+                                PlotRequest{0.0, 2.0, false, std::nullopt, 100, 5000})
+                  .empty(),
+              "all invalid plot has no series");
+    }
+    {
+        const auto nan = std::numeric_limits<double>::quiet_NaN();
+        const auto positive_inf = std::numeric_limits<double>::infinity();
+        const auto negative_inf = -std::numeric_limits<double>::infinity();
+        const std::size_t count = 10000;
+        std::vector<double> raw(count);
+        double expected_min = std::numeric_limits<double>::infinity();
+        double expected_max = -std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < count; ++i) {
+            if (i % 2 != 0) {
+                if (i % 3 == 0) raw[i] = positive_inf;
+                else if (i % 3 == 1) raw[i] = negative_inf;
+                else raw[i] = nan;
+            } else {
+                raw[i] = static_cast<double>(i % 1000) - 500.0;
+                expected_min = std::min(expected_min, raw[i]);
+                expected_max = std::max(expected_max, raw[i]);
+            }
+        }
+        MonitorData data = make_data(
+            {make_channel("EW", Direction::EW, std::move(raw), 1.0, 100.0)},
+            temp / "plot_dense_invalid.dat");
+        PlotRequest request;
+        request.x_min = 0.0;
+        request.x_max = static_cast<double>(count - 1);
+        request.time_mode = false;
+        request.pixel_width = 64;
+        request.max_raw_points = 100;
+        const auto series = build_plot_series(data.channels[0], request);
+        check(!series.empty() && series.size() <= 65, "dense invalid plot series bounded");
+        bool found_min = false;
+        bool found_max = false;
+        std::size_t points = 0;
+        for (const auto &item : series) {
+            points += item.x.size();
+            for (std::size_t i = 0; i < item.y.size(); ++i) {
+                check(std::isfinite(item.y[i]), "dense invalid plot value finite");
+                found_min = found_min || item.y[i] == expected_min;
+                found_max = found_max || item.y[i] == expected_max;
+                if (i > 0) check(item.x[i] > item.x[i - 1], "dense invalid plot x order");
+            }
+        }
+        check(points <= 130, "dense invalid minmax point count bounded");
+        check(found_min && found_max, "dense invalid finite extrema preserved");
+        check(!series.empty() && std::all_of(series.begin(), series.end(),
+                                            [](const auto &item) { return item.markers_only; }),
+              "dense alternating invalid points are disconnected markers");
+    }
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        std::vector<double> raw(5000, nan);
+        raw[2500] = 7.0;
+        MonitorData data = make_data(
+            {make_channel("EW", Direction::EW, std::move(raw), 1.0, 100.0)},
+            temp / "plot_single_global.dat");
+        PlotRequest request;
+        request.x_min = 0.0;
+        request.x_max = 4999.0;
+        request.time_mode = false;
+        request.pixel_width = 50;
+        request.max_raw_points = 100;
+        const auto series = build_plot_series(data.channels[0], request);
+        std::size_t points = 0;
+        for (const auto &item : series) {
+            points += item.x.size();
+            check(item.markers_only, "single global point marker only");
+            for (const auto value : item.y) check(value == 7.0, "single global finite value");
+        }
+        check(points == 1, "single global valid point preserved");
+    }
+    {
+        std::vector<double> raw(10000, std::numeric_limits<double>::quiet_NaN());
+        MonitorData data = make_data(
+            {make_channel("EW", Direction::EW, std::move(raw), 1.0, 100.0)},
+            temp / "plot_global_all_invalid.dat");
+        PlotRequest request;
+        request.x_min = 0.0;
+        request.x_max = 9999.0;
+        request.time_mode = false;
+        request.pixel_width = 50;
+        request.max_raw_points = 100;
+        check(build_plot_series(data.channels[0], request).empty(),
+              "global all invalid plot has no series");
+    }
+}
+
 void test_scale(const fs::path &temp) {
     const std::size_t n = 720000;
     std::vector<ChannelData> channels;
@@ -940,6 +1141,210 @@ void test_time_precision(const fs::path &temp) {
     check(write_text_export(data, settings, target, error), "60 Hz time CSV: " + error);
     check(read_text(target) == "EW,Time\n1,0.000000\n2,0.016667\n3,0.033333\n4,0.050000\n",
           "60 Hz CSV time content");
+
+    // 悬浮提示使用的通用时间值格式：按需小数位、去除无意义尾零；绝对时间保留
+    // 纳秒精度并去除尾零，不改变导出时间列。
+    check(format_time_value(1263.53, 2) == "1263.53", "hover time value 100 Hz");
+    check(format_time_value(0.005, 3) == "0.005", "hover time value 200 Hz");
+    check(format_time_value(0.0078125, 7) == "0.0078125", "hover time value 128 Hz");
+    check(format_time_value(0.0, 2) == "0", "hover time value zero trimming");
+    check(format_time_value(1.2300, 4) == "1.23", "hover time value trailing zero trimming");
+    using namespace std::chrono;
+    const TimePoint trimmed = TimePoint{seconds{0}} + milliseconds{530};
+    check(format_time_trimmed(trimmed) == "1970-01-01 00:00:00.53 UTC",
+          "trimmed absolute time");
+    const TimePoint nanos = TimePoint{seconds{0}} + nanoseconds{7'812'500};
+    check(format_time_trimmed(nanos) == "1970-01-01 00:00:00.0078125 UTC",
+          "trimmed absolute nanosecond time");
+}
+
+void test_invalid_samples_and_policies(const fs::path &temp) {
+    const auto tdms_path = temp / "invalid_samples.tdms";
+    write_tdms_with_nonfinite(tdms_path);
+    const auto data = read_monitor_file(tdms_path);
+    check(data.channels.size() == 3, "TDMS nonfinite channels");
+    check(data.format == FileFormat::Tdms, "TDMS nonfinite format");
+    const auto &ns = channel_by_code(data, "N");
+    check(ns.raw_validity.total_count == 5 && ns.raw_validity.nan_count == 1 &&
+              ns.raw_validity.positive_inf_count == 1 &&
+              ns.raw_validity.negative_inf_count == 1 &&
+              ns.raw_validity.invalid_count() == 3 && ns.raw_validity.finite_count() == 2,
+          "raw validity counts");
+    check(ns.raw_validity.has_finite && near(ns.raw_validity.finite_min, 1.0) &&
+              near(ns.raw_validity.finite_max, 5.0),
+          "raw finite range ignores nonfinite");
+    check(ns.display_validity.nan_count == 1 && ns.display_validity.positive_inf_count == 1 &&
+              ns.display_validity.negative_inf_count == 1 &&
+              ns.display_validity.invalid_count() == 3 && ns.converted,
+          "display validity counts");
+    check(ns.display_validity.has_finite &&
+              near(ns.display_validity.finite_min, 1.0 / 2000.0) &&
+              near(ns.display_validity.finite_max, 5.0 / 2000.0),
+          "display finite range");
+    check(std::any_of(data.warnings.begin(), data.warnings.end(), [](const auto &text) {
+              return text.find("原始样本包含 3 个非有限值") != std::string::npos &&
+                     text.find("NaN 1、+Inf 1、-Inf 1") != std::string::npos;
+          }),
+          "raw nonfinite read warning");
+    const auto issues = current_data_issues(data);
+    check(std::any_of(issues.begin(), issues.end(), [](const auto &text) {
+              return text.find("当前输出包含 3 个无效样本") != std::string::npos;
+          }),
+          "current output invalid issue");
+
+    const auto raw_before = ns.raw_samples;
+    const auto physical_before = ns.physical_samples;
+    const auto display_before = ns.display_samples;
+    const auto same_bits = [](const std::vector<double> &a, const std::vector<double> &b) {
+        return a.size() == b.size() &&
+               std::equal(a.begin(), a.end(), b.begin(), [](double x, double y) {
+                   return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y);
+               });
+    };
+
+    ExportSettings settings;
+    const auto reject_plan = plan_export(data, settings);
+    check(!reject_plan.ok && reject_plan.invalid_sample_count == 3 &&
+              reject_plan.invalid_channel_names.size() == 1 &&
+              reject_plan.invalid_channel_names[0].find("/'Data'/'N'") != std::string::npos,
+          "default reject plan reports invalid samples");
+    const auto reject_target = temp / "invalid_reject.csv";
+    std::string error;
+    check(!write_text_export(data, settings, reject_target, error),
+          "default reject blocks nonfinite export");
+    check(error.find("异常值处理") != std::string::npos, "default reject message");
+    check(!fs::exists(reject_target), "default reject leaves no formal output");
+
+    settings.invalid_policy = InvalidSamplePolicy::WriteNaN;
+    check(plan_export(data, settings).ok, "NaN policy permits export");
+    const auto nan_target = temp / "invalid_nan.csv";
+    std::size_t replaced = 0;
+    check(write_text_export(data, settings, nan_target, error, &replaced),
+          "NaN policy export: " + error);
+    check(replaced == 3, "NaN policy replaced count");
+    {
+        std::istringstream in(read_text(nan_target));
+        std::vector<std::string> lines;
+        std::string line;
+        while (std::getline(in, line)) lines.push_back(line);
+        check(lines.size() == 6, "NaN policy row count");
+        for (std::size_t row = 2; row <= 4; ++row) {
+            const auto cells = split(lines[row], ',');
+            check(cells.size() == 3 && cells[1] == "NaN", "NaN literal cell");
+        }
+    }
+
+    settings.invalid_policy = InvalidSamplePolicy::WriteZero;
+    check(plan_export(data, settings).ok, "zero policy permits export");
+    const auto zero_target = temp / "invalid_zero.csv";
+    replaced = 0;
+    check(write_text_export(data, settings, zero_target, error, &replaced),
+          "zero policy export: " + error);
+    check(replaced == 3, "zero policy replaced count");
+    {
+        std::istringstream in(read_text(zero_target));
+        std::vector<std::string> lines;
+        std::string line;
+        while (std::getline(in, line)) lines.push_back(line);
+        check(lines.size() == 6, "zero policy row count");
+        for (std::size_t row = 2; row <= 4; ++row) {
+            const auto cells = split(lines[row], ',');
+            check(cells.size() == 3 && cells[1] == "0", "zero literal cell");
+        }
+    }
+    const auto &ns_after = channel_by_code(data, "N");
+    check(same_bits(ns_after.raw_samples, raw_before) &&
+              same_bits(ns_after.physical_samples, physical_before) &&
+              same_bits(ns_after.display_samples, display_before) &&
+              ns_after.raw_validity.invalid_count() == 3 &&
+              ns_after.display_validity.invalid_count() == 3,
+          "raw and converted data unchanged by export policies");
+
+    // 未选中的异常通道不阻止正常通道导出。
+    auto unselected = data;
+    channel_by_code(unselected, "N").selected = false;
+    const auto unselected_plan = plan_export(unselected, ExportSettings{});
+    check(unselected_plan.ok && unselected_plan.invalid_sample_count == 0,
+          "unselected invalid channel does not block export");
+
+    // 替换策略不放宽灵敏度等既有条件。
+    auto missing_sensitivity = data;
+    auto &missing_ns = channel_by_code(missing_sensitivity, "N");
+    missing_ns.sensitivity.reset();
+    missing_ns.sensitivity_origin.clear();
+    recompute_conversion(missing_sensitivity, OutputUnit::Mps2);
+    const auto blocked = plan_export(missing_sensitivity, settings);
+    check(!blocked.ok &&
+              std::any_of(blocked.errors.begin(), blocked.errors.end(), [](const auto &text) {
+                  return text.find("灵敏度") != std::string::npos;
+              }),
+          "replacement policy does not bypass missing sensitivity");
+
+    // 有限原始样本在换算时溢出为 Inf，应区别于原始数据本身含异常的情况。
+    MonitorData overflow = make_data(
+        {make_channel("EW", Direction::EW, {1e308}, 1e-10, 2.0)}, temp / "overflow_input.dat");
+    const auto &overflow_channel = overflow.channels[0];
+    check(overflow_channel.raw_validity.invalid_count() == 0 &&
+              overflow_channel.raw_validity.has_finite &&
+              overflow_channel.display_validity.invalid_count() == 1 &&
+              overflow_channel.display_validity.positive_inf_count == 1,
+          "conversion overflow classification");
+    const auto overflow_issues = current_data_issues(overflow);
+    check(std::any_of(overflow_issues.begin(), overflow_issues.end(), [](const auto &text) {
+              return text.find("换算新增 1 个") != std::string::npos;
+          }),
+          "conversion overflow current issue");
+    check(!plan_export(overflow, ExportSettings{}).ok, "conversion overflow rejected by default");
+    ExportSettings overflow_settings;
+    overflow_settings.invalid_policy = InvalidSamplePolicy::WriteNaN;
+    check(plan_export(overflow, overflow_settings).ok,
+          "conversion overflow allowed with NaN policy");
+
+    // 数值在最终输出单位换算时溢出：检查必须针对最终输出单位，而不能只看当前缓存。
+    MonitorData unit_overflow = make_data(
+        {make_channel("EW", Direction::EW, {1e308}, 1.0, 2.0)}, temp / "unit_overflow.dat");
+    ExportSettings cm_settings;
+    cm_settings.unit = OutputUnit::Cmps2;
+    const auto cm_plan = plan_export(unit_overflow, cm_settings);
+    check(!cm_plan.ok && cm_plan.invalid_sample_count == 1,
+          "final output unit overflow rejected");
+    cm_settings.invalid_policy = InvalidSamplePolicy::WriteNaN;
+    check(plan_export(unit_overflow, cm_settings).ok,
+          "final output unit overflow allowed with NaN policy");
+
+    // 批量任务使用同一写出逻辑和替换统计。
+    {
+        settings.invalid_policy = InvalidSamplePolicy::WriteNaN;
+        const auto out_dir = temp / "batch_invalid_nan";
+        fs::create_directories(out_dir);
+        BatchJobOptions options;
+        options.inputs = {tdms_path};
+        options.output_directory = out_dir;
+        options.export_settings = settings;
+        auto items = plan_batch_items(options);
+        run_batch_job(options, items, std::stop_token{});
+        check(items.size() == 1 && items[0].status == BatchStatus::Succeeded,
+              "batch invalid export succeeds with NaN policy");
+        check(items[0].invalid_replaced == 3 &&
+                  items[0].message.find("替换 3 个异常单元格") != std::string::npos,
+              "batch invalid replacement count and message");
+        check(read_text(items[0].output) == read_text(nan_target),
+              "batch and single NaN export match");
+    }
+    {
+        const auto out_dir = temp / "batch_invalid_reject";
+        fs::create_directories(out_dir);
+        BatchJobOptions options;
+        options.inputs = {tdms_path};
+        options.output_directory = out_dir;
+        auto items = plan_batch_items(options);
+        run_batch_job(options, items, std::stop_token{});
+        check(items.size() == 1 && items[0].status == BatchStatus::Failed,
+              "batch invalid export fails by default");
+        check(items[0].message.find("异常值处理") != std::string::npos,
+              "batch reject reason mentions invalid policy");
+        check(!fs::exists(items[0].output), "batch reject leaves no output");
+    }
 }
 
 void test_batch_conversion(const fs::path &data_dir, const fs::path &temp) {
@@ -1108,9 +1513,11 @@ int main(int argc, char **argv) {
         test_unit_and_sensitivity();
         test_synthetic_exports(temp);
         test_time_precision(temp);
+        test_invalid_samples_and_policies(temp);
         test_zero_sensitivity_and_quantity(data_dir, temp);
         test_real_export(data_dir, temp);
         test_plot_points(data_dir);
+        test_invalid_plot_points(temp);
         test_scale(temp);
         test_corrupt_and_settings(data_dir, temp);
         test_batch_naming();

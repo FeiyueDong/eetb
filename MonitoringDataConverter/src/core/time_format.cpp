@@ -69,4 +69,22 @@ bool append_relative_time(std::string &out, std::size_t index, double sample_rat
     return true;
 }
 
+std::string format_time_value(double value, int decimals) {
+    if (!std::isfinite(value)) return "未知";
+    if (decimals < 0) decimals = 0;
+    if (decimals > kMaxDecimals) decimals = kMaxDecimals;
+    if (value == 0.0) value = 0.0;
+    char buffer[256];
+    const auto [end, ec] = std::to_chars(buffer, buffer + sizeof(buffer), value,
+                                         std::chars_format::fixed, decimals);
+    if (ec != std::errc()) return "未知";
+    std::string text(buffer, end);
+    if (text.find('.') != std::string::npos) {
+        while (!text.empty() && text.back() == '0') text.pop_back();
+        if (!text.empty() && text.back() == '.') text.pop_back();
+    }
+    if (text == "-0") text = "0";
+    return text;
+}
+
 } // namespace mdc

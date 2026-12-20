@@ -142,6 +142,7 @@ void draw_settings_window(App &app) {
         ImGui::SliderInt("默认数值精度（有效数字）", &draft.export_defaults.precision, 1, 17);
         ImGui::Checkbox("批量转换默认覆盖已有输出文件", &draft.batch_overwrite);
         ImGui::TextDisabled("时间列使用相对时间（秒），小数位数按采样间隔自动适配，不受数值精度设置影响。");
+        ImGui::TextDisabled("异常值处理是每次导出/批量任务的选择，默认“拒绝导出”，不会保存为全局默认或沿用上一次许可。");
     }
     if (!app.settings_warnings.empty() && ImGui::CollapsingHeader("配置加载提示")) {
         for (const auto &warning : app.settings_warnings) {

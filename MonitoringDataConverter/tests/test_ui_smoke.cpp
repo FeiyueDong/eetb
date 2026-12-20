@@ -6,10 +6,12 @@
 #include <imgui.h>
 #include <implot.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <functional>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -107,7 +109,71 @@ int main(int argc, char **argv) {
         app.current_params_open = false;
         app.current_params.active = false;
 
-        // 8) 错误提示弹窗
+        // 8) 含 NaN/+Inf/-Inf 的数据：主界面、详细信息、导出预览与三种异常值策略
+        {
+            MonitorData invalid = read_monitor_file(dat_path);
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            const double positive_inf = std::numeric_limits<double>::infinity();
+            invalid.channels[0].raw_samples[10] = nan;
+            invalid.channels[1].raw_samples[11] = positive_inf;
+            invalid.channels[2].raw_samples[12] = -positive_inf;
+            recompute_conversion(invalid, OutputUnit::Mps2);
+            app.data = std::move(invalid);
+            app.export_settings = app.settings.export_defaults;
+            app.recompute_current();
+            app.reset_plot_view();
+            if (app.data->channels[0].raw_validity.nan_count != 1 ||
+                app.data->channels[1].display_validity.positive_inf_count != 1 ||
+                app.data->channels[2].display_validity.negative_inf_count != 1)
+                throw std::runtime_error("invalid sample statistics not updated");
+            bool invalid_issue = false;
+            for (const auto &issue : current_data_issues(*app.data))
+                if (issue.find("无效样本") != std::string::npos) invalid_issue = true;
+            if (!invalid_issue) throw std::runtime_error("invalid sample current issue missing");
+            app.status_message = "含异常样本的主界面冒烟测试";
+            app.file_details_open = true;
+            run_frames(app, 2, "invalid details");
+            app.file_details_open = false;
+            app.export_settings.invalid_policy = InvalidSamplePolicy::WriteZero;
+            ui::open_export_dialog(app);
+            if (app.export_settings.invalid_policy != InvalidSamplePolicy::Reject)
+                throw std::runtime_error("new export task did not reset invalid policy");
+            run_frames(app, 2, "invalid export reject");
+            app.export_settings.invalid_policy = InvalidSamplePolicy::WriteNaN;
+            run_frames(app, 2, "invalid export NaN");
+            app.export_settings.invalid_policy = InvalidSamplePolicy::WriteZero;
+            run_frames(app, 2, "invalid export zero");
+            app.export_dialog_open = false;
+            run_frames(app, 2, "mixed invalid main");
+        }
+
+        // 9) 全部样本无效与只保留一个有效点
+        {
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            for (auto &channel : app.data->channels)
+                std::fill(channel.raw_samples.begin(), channel.raw_samples.end(), nan);
+            app.recompute_current();
+            app.reset_plot_view();
+            for (const auto &channel : app.data->channels) {
+                if (channel.display_validity.has_finite ||
+                    channel.display_validity.invalid_count() != channel.raw_samples.size())
+                    throw std::runtime_error("all-invalid validity not updated");
+            }
+            app.status_message = "全无效样本冒烟测试";
+            run_frames(app, 2, "all invalid");
+
+            app.data->channels.front().raw_samples[0] = 19.0;
+            app.recompute_current();
+            app.reset_plot_view();
+            const auto &channel = app.data->channels.front();
+            if (!channel.display_validity.has_finite ||
+                channel.display_validity.finite_count() != 1)
+                throw std::runtime_error("single valid sample statistics not updated");
+            app.status_message = "单个有效点冒烟测试";
+            run_frames(app, 2, "single valid");
+        }
+
+        // 10) 错误提示弹窗
         app.open_error("界面冒烟测试错误", "用于验证错误弹窗绘制的示例消息。");
         run_frames(app, 2, "error");
 

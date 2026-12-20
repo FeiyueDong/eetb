@@ -11,6 +11,7 @@
 namespace mdc {
 
 enum class ExportFormat { Csv, Txt };
+enum class InvalidSamplePolicy { Reject, WriteNaN, WriteZero };
 
 struct ExportSettings {
     ExportFormat format{ExportFormat::Csv};
@@ -21,6 +22,7 @@ struct ExportSettings {
     OutputUnit unit{OutputUnit::Mps2};
     std::array<Direction, 3> order{Direction::EW, Direction::NS, Direction::UD};
     bool overwrite{false};
+    InvalidSamplePolicy invalid_policy{InvalidSamplePolicy::Reject};
 };
 
 struct ExportColumn {
@@ -33,6 +35,8 @@ struct ExportPlan {
     std::vector<std::string> errors;
     std::vector<ExportColumn> columns;
     bool time_column{false};
+    std::size_t invalid_sample_count{0}; // 所选输出通道在最终输出单位下的非有限数值总数
+    std::vector<std::string> invalid_channel_names;
 };
 
 struct BatchNaming {
@@ -42,6 +46,7 @@ struct BatchNaming {
 };
 
 std::string_view export_format_name(ExportFormat format);
+std::string_view invalid_policy_name(InvalidSamplePolicy policy);
 std::string export_extension(ExportFormat format);
 std::array<Direction, 3> default_direction_order();
 bool valid_direction_order(const std::array<Direction, 3> &order);

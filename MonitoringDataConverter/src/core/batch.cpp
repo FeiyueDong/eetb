@@ -99,19 +99,26 @@ void run_batch_job(const BatchJobOptions &options, std::vector<BatchItem> &items
                 continue;
             }
             std::string error;
-            if (write_text_export(data, settings, item.output, error)) {
+            std::size_t replaced = 0;
+            if (write_text_export(data, settings, item.output, error, &replaced)) {
                 item.status = BatchStatus::Succeeded;
-                item.message = "已导出";
+                item.invalid_replaced = replaced;
+                item.message = replaced > 0
+                                   ? "已导出（替换 " + std::to_string(replaced) + " 个异常单元格）"
+                                   : "已导出";
             } else {
                 item.status = BatchStatus::Failed;
                 item.message = error;
+                item.invalid_replaced = 0;
             }
         } catch (const std::exception &e) {
             item.status = BatchStatus::Failed;
             item.message = e.what();
+            item.invalid_replaced = 0;
         } catch (...) {
             item.status = BatchStatus::Failed;
             item.message = "未知转换错误";
+            item.invalid_replaced = 0;
         }
         notify(on_update, i, item);
     }

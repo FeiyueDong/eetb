@@ -3,6 +3,7 @@
 #include "converter.hpp"
 #include "reader.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <stop_token>
@@ -18,6 +19,7 @@ struct BatchItem {
     std::filesystem::path output;
     BatchStatus status{BatchStatus::Pending};
     std::string message;
+    std::size_t invalid_replaced{0}; // 成功导出时按异常值策略替换的数值单元格总数
 };
 
 struct BatchJobOptions {

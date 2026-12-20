@@ -90,9 +90,18 @@ void recompute_batch_counts(BatchState &state) {
     std::size_t succeeded = 0;
     std::size_t failed = 0;
     std::size_t skipped = 0;
+    std::size_t invalid_files = 0;
+    std::size_t invalid_values = 0;
     for (const auto &item : state.items) {
         switch (item.status) {
-            case BatchStatus::Succeeded: ++processed; ++succeeded; break;
+            case BatchStatus::Succeeded:
+                ++processed;
+                ++succeeded;
+                if (item.invalid_replaced > 0) {
+                    ++invalid_files;
+                    invalid_values += item.invalid_replaced;
+                }
+                break;
             case BatchStatus::Failed: ++processed; ++failed; break;
             case BatchStatus::Skipped: ++processed; ++skipped; break;
             default: break;
@@ -102,6 +111,8 @@ void recompute_batch_counts(BatchState &state) {
     state.succeeded.store(succeeded);
     state.failed.store(failed);
     state.skipped.store(skipped);
+    state.invalid_files.store(invalid_files);
+    state.invalid_values.store(invalid_values);
 }
 
 void glfw_drop_callback(GLFWwindow *window, int count, const char **paths) {
@@ -110,6 +121,16 @@ void glfw_drop_callback(GLFWwindow *window, int count, const char **paths) {
     for (int i = 0; i < count; ++i) {
         if (paths && paths[i]) app->dropped_paths.emplace_back(paths[i]);
     }
+}
+
+void glfw_window_size_callback(GLFWwindow *window, int width, int height) {
+    auto *app = static_cast<App *>(glfwGetWindowUserPointer(window));
+    if (!app || !window) return;
+    if (glfwGetWindowAttrib(window, GLFW_MAXIMIZED) == GLFW_TRUE) return;
+    if (glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_TRUE) return;
+    if (width < 900 || height < 600) return;
+    app->settings.window_width = width;
+    app->settings.window_height = height;
 }
 
 } // namespace
@@ -139,7 +160,28 @@ bool App::init() {
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
     glsl_version = "#version 130";
 #endif
-    window = glfwCreateWindow(settings.window_width, settings.window_height,
+    int initial_width = settings.window_width;
+    int initial_height = settings.window_height;
+    if (GLFWmonitor *monitor = glfwGetPrimaryMonitor()) {
+        int work_x = 0;
+        int work_y = 0;
+        int work_width = 0;
+        int work_height = 0;
+        glfwGetMonitorWorkarea(monitor, &work_x, &work_y, &work_width, &work_height);
+        if (work_width > 0 && work_height > 0) {
+            // 普通窗口恢复尺寸沿用上次保存值；仅当旧配置过大时按可用工作区收缩，
+            // 留出边距，避免恢复后几乎占满屏幕。
+            constexpr int kMargin = 80;
+            const int max_width = std::max(900, work_width - kMargin);
+            const int max_height = std::max(600, work_height - kMargin);
+            initial_width = std::clamp(initial_width, 900, max_width);
+            initial_height = std::clamp(initial_height, 600, max_height);
+        }
+    }
+    settings.window_width = initial_width;
+    settings.window_height = initial_height;
+    glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
+    window = glfwCreateWindow(initial_width, initial_height,
                               "MonitoringDataConverter", nullptr, nullptr);
     if (!window) {
         std::cerr << "无法创建窗口（请确认图形环境/OpenGL 可用）\n";
@@ -151,6 +193,7 @@ bool App::init() {
     glfwSetWindowSizeLimits(window, 900, 600, GLFW_DONT_CARE, GLFW_DONT_CARE);
     glfwSetWindowUserPointer(window, this);
     glfwSetDropCallback(window, glfw_drop_callback);
+    glfwSetWindowSizeCallback(window, glfw_window_size_callback);
 
     const nfdresult_t nfd_result = NFD_Init();
     nfd_ready = nfd_result == NFD_OKAY;
@@ -285,8 +328,10 @@ void App::start_export(const std::filesystem::path &target) {
     worker = std::jthread([this, snapshot, settings_copy, target, result](std::stop_token) {
         try {
             std::string error;
-            result->ok = write_text_export(*snapshot, settings_copy, target, error);
+            std::size_t replaced = 0;
+            result->ok = write_text_export(*snapshot, settings_copy, target, error, &replaced);
             result->error = error;
+            result->invalid_replaced = result->ok ? replaced : 0;
         } catch (const std::exception &e) {
             result->error = e.what();
         } catch (...) {
@@ -551,6 +596,10 @@ void App::poll_tasks() {
         auto result = std::move(export_result);
         if (result && result->ok) {
             status_message = "已导出: " + path_to_utf8(result->target);
+            if (result->invalid_replaced > 0) {
+                status_message += "（替换 " + std::to_string(result->invalid_replaced) +
+                                  " 个异常单元格）";
+            }
             const auto parent = result->target.parent_path();
             settings.last_output_dir = path_to_utf8(parent.empty() ? std::filesystem::path(".") : parent);
             export_dialog_open = false;
@@ -566,6 +615,8 @@ void App::poll_tasks() {
             const auto succeeded = batch_state->succeeded.load();
             const auto failed = batch_state->failed.load();
             const auto skipped = batch_state->skipped.load();
+            const auto invalid_files = batch_state->invalid_files.load();
+            const auto invalid_values = batch_state->invalid_values.load();
             const auto processed = batch_state->processed.load();
             const auto total = batch_state->items.size();
             const auto not_run = total > processed ? total - processed : 0;
@@ -574,6 +625,13 @@ void App::poll_tasks() {
                              std::to_string(succeeded) + "，失败 " + std::to_string(failed) +
                              "，跳过 " + std::to_string(skipped) + "，未执行 " +
                              std::to_string(not_run);
+            if (invalid_files > 0) {
+                status_message += "；含异常值并已转换 " + std::to_string(invalid_files) +
+                                  " 个文件，替换 " + std::to_string(invalid_values) +
+                                  " 个数值单元格";
+            }
+            // 替换许可属于单次任务：下一次批量任务不会自动沿用本次的 NaN/0 选择。
+            batch_config.export_settings.invalid_policy = InvalidSamplePolicy::Reject;
         }
         task_kind = TaskKind::None;
         worker_done.store(true);
@@ -639,15 +697,8 @@ void App::shutdown() {
     }
     worker_done.store(true);
     task_kind = TaskKind::None;
-    if (window) {
-        int width = 0;
-        int height = 0;
-        glfwGetWindowSize(window, &width, &height);
-        if (width >= 640 && height >= 480) {
-            settings.window_width = width;
-            settings.window_height = height;
-        }
-    }
+    // 窗口尺寸由普通状态下的尺寸回调持续记录；退出时不再读取当前尺寸，
+    // 避免最大化/最小化状态覆盖最近一次有效的普通窗口尺寸。
     std::string error;
     save_settings(settings_file_path(), settings, error);
     if (!error.empty()) std::cerr << error << '\n';
