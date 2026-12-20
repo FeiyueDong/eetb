@@ -1,0 +1,49 @@
+#pragma once
+
+#include "gmtools/gmtools.hpp"
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace gmtools::imgui {
+
+class App;
+
+// 波形导出弹窗草稿。通道选择与主界面处理勾选相互独立，关闭/取消不改变
+// 主界面选择；默认来源为原始数据。
+struct ExportDialogState {
+    bool open{false};
+    bool busy{false};
+    std::vector<bool> channels;
+    std::vector<std::size_t> planned_channels;
+
+    FormatId format{FormatId::Csv};
+    std::optional<Unit> output_unit;
+    bool text_time_values{false};
+    int text_header_mode{0}; // 0 default, 1 none, 2 columns, 3 metadata
+    Delimiter text_delimiter{Delimiter::Whitespace};
+    int precision{0};
+    int sac_version{7};
+    bool sac_standard_units{false};
+    MseedEncoding mseed_encoding{MseedEncoding::Float64};
+
+    std::string output_directory;
+    bool overwrite{false};
+
+    bool has_result{false};
+    ExportResult result;
+    std::string result_message;
+    std::string error_text;
+
+    void open_dialog(App& app);
+    void draw(App& app);
+
+private:
+    void reset_writer_options();
+    void close_dialog();
+    void start_export(App& app);
+};
+
+} // namespace gmtools::imgui

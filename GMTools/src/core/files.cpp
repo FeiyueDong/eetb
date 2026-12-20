@@ -531,4 +531,11 @@ ExportResult export_file(const FileData& data, const fs::path& input, const Expo
     return result;
 }
 
+ExportPlan plan_export(const FileData& data, const fs::path& input, const ExportOptions& options) {
+    ExportPlan result;
+    if (const auto plan = detail::plan_outputs(data, input, options, result.diagnostics))
+        result.targets = plan->targets;
+    return result;
+}
+
 } // namespace gmtools

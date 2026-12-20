@@ -1,32 +1,49 @@
 # GMTools
 
-GMTools 将一个文件中的地震动记录读成独立通道。可以检查样本、采样间隔和单位，再将所选通道分别写入独立文件。命令行和 Qt 界面使用同一套解析、校验、换算和导出代码。
+GMTools 是免费、开源、轻量的**地震动处理与分析工具**（Ground Motion Processing and Analysis Tool）。它读取地震动记录为独立通道，检查样本、采样间隔、单位和诊断，并支持信号处理、综合分析、格式转换及批量转换。当前仓库包含共享内部库 `gmtools_core`、命令行 `gmtools`、过渡期保留的 Qt 6 GUI `gmtools_gui`，以及正在重构的 Dear ImGui / ImPlot GUI `gmtools_imgui`；各界面与命令行共用同一套解析、校验、换算和导出代码。
+
+> **重构状态（2026-12-20）**：新 ImGui GUI 当前处于第一阶段（G01–G02），已实现文件快速导入与配置导入、原文/解析预览、单通道时程查看、通道管理与参数编辑、原始波形导出。信号处理、频谱/反应谱/地震动参数页面、批量转换、转换预设管理、图片导出和完整双语/系统主题跟随尚未迁移到新 GUI；这些能力仍可在旧 Qt GUI 和命令行中使用。阶段范围见[重构总体计划](docs/dev/stage_2/0.20261220_gmtools_reconstruction_overall_plan.md)与[第一阶段开发文档](docs/dev/stage_2/1.20261220_gmtools_reconstruction_stage_1.md)，实施与验证记录见[第一阶段实施报告](docs/dev/stage_2/2.20261220_gmtools_reconstruction_stage_1_report.md)。
 
 ## 构建
 
-需要支持 C++20 的编译器和 xmake 3.0 或更新版本。nlohmann/json 3.10 或更新的 3.x 版本由 xmake 查找或安装。频谱与反应谱使用 Eigen 3.3 或更新的 3.x 版本（xmake 以系统包查找，需可被 pkg-config 或 include 路径发现）。构建 GUI 还需要已安装的 Qt 6.2 或更新的 6.x SDK，包含 Widgets 和 Concurrent 模块。
+需要支持 C++20 的编译器和 xmake 3.0 或更新版本。nlohmann/json 3.10 或更新的 3.x 版本由 xmake 查找或安装。频谱与反应谱使用 Eigen 3.3 或更新的 3.x 版本（xmake 以系统包查找，需可被 pkg-config 或 include 路径发现）。构建旧 Qt GUI 还需要已安装的 Qt 6.2 或更新的 6.x SDK，包含 Widgets 和 Concurrent 模块；构建新版 ImGui GUI **不需要 Qt**，但需要可用的 OpenGL 图形环境（Linux 下 NFD 的静态包使用 GTK3 后端，需能链接 GTK3 开发库）。
 
-完整构建包含 CLI、Qt GUI 和标准 miniSEED，这也是默认配置。安装匹配的 Qt SDK 后，在 `GMTools/` 目录执行：
+默认配置（`--build_gui=y --build_imgui=n`）仍包含 CLI、旧 Qt GUI 和标准 miniSEED，不破坏既有使用方式。安装匹配的 Qt SDK 后，在 `GMTools/` 目录执行：
 
 ```sh
 xmake f -m release
 xmake build -j 4
 ```
 
+构建新版 ImGui GUI（不查找 Qt/Qt Linguist，只构建 CLI 与 `gmtools_imgui`）：
+
+```sh
+xmake f -m release --build_gui=n --build_imgui=y
+xmake build -j 4
+xmake run gmtools_imgui
+```
+
+新版目标使用固定版本的 Dear ImGui 1.91.9（GLFW + OpenGL3 后端）、GLFW 3.4 和 Native File Dialog Extended 1.4.1，由 xmake 获取或本地包定义提供；ImPlot 0.16 以源码形式保存在 [`third_party/implot/`](third_party/implot/)。构建会联网获取缺失的 xmake 包，可像 miniSEED 一样预先准备本地包缓存。依赖与许可记录见 [`licenses/THIRD_PARTY.md`](licenses/THIRD_PARTY.md)。
+
 未检测到系统 libmseed 时，xmake 会按固定版本 `v3.5.3` 从 EarthScope 官方仓库下载源码，在项目的包缓存中静态构建，不需要 sudo 安装系统库，也不要求手工准备 SDK。首次构建会联网并校验下载文件的 SHA-256；之后复用包缓存。
 
-默认构建 `gmtools` 和 `gmtools_gui`，二者共用内部静态库 `gmtools_core`。产物位于 `build/<平台>/<架构>/<模式>/`，例如 Linux Release 的 `build/linux/x86_64/release/`。使用 `xmake run gmtools ...` 或 `xmake run gmtools_gui` 可以免去手动拼接路径；这两个目标的运行目录为 `GMTools/`，以下样例中的相对输入与输出路径均以此为基准。
+目标组织为：`gmtools_core`（共享内部静态库，不作为公共 SDK 安装）、`gmtools`（CLI）、`gmtools_gui`（旧 Qt GUI，`--build_gui` 控制）、`gmtools_imgui`（新版 ImGui GUI，`--build_imgui` 控制）和可选的 `gmtools_imgui_tests`（非视觉逻辑测试，`--build_tests` 控制）。产物位于 `build/<平台>/<架构>/<模式>/`，例如 Linux Release 的 `build/linux/x86_64/release/`。使用 `xmake run gmtools ...`、`xmake run gmtools_gui` 或 `xmake run gmtools_imgui` 可以免去手动拼接路径；这些目标的运行目录为 `GMTools/`，以下样例中的相对输入与输出路径均以此为基准。
 
 常用配置：
 
 ```sh
 # 精简构建：只构建 CLI，不查找 Qt，也不包含标准 miniSEED
-xmake f -m release --build_gui=n --enable_mseed=n
+xmake f -m release --build_gui=n --build_imgui=n --enable_mseed=n
 xmake build -j 4
 
 # 使用指定的 Qt SDK，并保留精简的 miniSEED 配置
 xmake f -m release --build_gui=y --enable_mseed=n --qt=/path/to/Qt/6.x/gcc_64
 xmake build -j 4
+
+# 新版 ImGui GUI（禁用 Qt）并同时构建非视觉逻辑测试
+xmake f -m release --build_gui=n --build_imgui=y --build_tests=y
+xmake build -j 4
+xmake run gmtools_imgui_tests
 
 # 使用与当前编译器、架构及运行库匹配的 libmseed 安装目录（优先于系统包与源码构建）
 xmake f -m release --mseed_sdk=/path/to/libmseed
@@ -36,11 +53,13 @@ xmake build -j 4
 xmake install -o /path/to/install
 ```
 
-`--build_gui` 和 `--enable_mseed` 默认都是 `y`；xmake 会记住上次配置，切换时应显式设置开关（旧的 `build/` 配置缓存可能仍写着 `--enable_mseed=n`，此时用 `xmake f -c` 重新配置）。Debug 使用 `-m debug`。Windows/MSVC 的 Qt 路径应指向对应的 MSVC SDK；MinGW 使用 `xmake f -p mingw --mingw=/path/to/mingw --qt=/path/to/Qt/mingw_64`，不要混用两套编译器的依赖。MSVC 各目标统一使用 MD/MDd 运行库，CLI 保留 Unicode 入口。
+`--build_gui` 和 `--enable_mseed` 默认都是 `y`，`--build_imgui` 和 `--build_tests` 默认都是 `n`；xmake 会记住上次配置，切换时应显式设置开关（旧的 `build/` 配置缓存可能仍写着 `--enable_mseed=n`，此时用 `xmake f -c` 重新配置）。构建 `gmtools_imgui` 时不会解析 Qt SDK 或触发 Qt Linguist/部署规则。Debug 使用 `-m debug`。Windows/MSVC 的 Qt 路径应指向对应的 MSVC SDK；MinGW 使用 `xmake f -p mingw --mingw=/path/to/mingw --qt=/path/to/Qt/mingw_64`，不要混用两套编译器的依赖。MSVC 各目标统一使用 MD/MDd 运行库，CLI 保留 Unicode 入口。
 
 miniSEED 适配器需要 libmseed 3.5.3 或更新的 3.x 版本（`< 4.0.0`）。依赖解析顺序为：显式 `--mseed_sdk`（最高优先级，路径下必须有 `include/libmseed.h` 和 `lib/` 或 `lib64/` 中的库；无效时直接报错，不会悄悄改用其他副本）→ 系统 `mseed.pc`（可用 `PKG_CONFIG_PATH` 指定）→ xmake 包缓存中的 v3.5.3 → 下载并静态构建固定版本源码。锁定版本 `v3.5.3`（commit `2d34a80a2edd8ea8c1adc3169726fb6f8e0c2578`，源码包 SHA-256 `1173bf3bcdb16a94b3d360d46ab4b3b7f2e22733a894babd625e9671d7cd9278`），不跟踪 `main`，也不自动升级。离线环境可预先准备源码包缓存或通过 `--mseed_sdk` 指定本地 SDK。关闭 miniSEED（`--enable_mseed=n`）时不查找该依赖，但标准 miniSEED 的 Reader/Writer 会显示为不可用并给出说明。分发包含 libmseed 的程序时需附带依赖的 Apache 2.0 许可及适用声明。[EarthScope libmseed](https://github.com/EarthScope/libmseed/tree/v3.5.3)
 
 GUI 的翻译源文件为 [`translations/gmtools_zh_CN.ts`](translations/gmtools_zh_CN.ts)。构建 GUI 时需要 Qt Linguist 的 `lrelease`；xmake 会把它生成到产物的 `translations/` 目录，找不到工具时 GUI 构建报错，CLI 构建不受影响。修改界面文字后用 `lupdate src -ts translations/gmtools_zh_CN.ts` 更新源文件，再由构建完成编译。
+
+以上 Qt 翻译与 `lrelease` 规则只属于旧 `gmtools_gui` 目标。新版 `gmtools_imgui` 不依赖 Qt 翻译工具，界面当前以中文为主并支持浅色/深色主题切换；完整中英文切换、跟随系统主题/语言和旧 Qt 设置迁移安排在 G05。新版会优先查找系统中文字体（Linux 的 Noto Sans CJK / 文泉驿、Windows 的微软雅黑/黑体等）；找不到字体时会在设置窗口与启动状态中提示。
 
 当前构建入口为 [`xmake.lua`](xmake.lua)，不再维护 CMake 配置；`docs/validation/` 和架构整理记录中的旧命令属于对应版本的历史证据。旧 `build/` 下的 CMake 产物不会自动删除。
 
@@ -318,7 +337,37 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 - **执行报告与侧车**：`--processing-report PATH` 保存源文件、实际配方及各源通道的有序执行历史。`--history-sidecar` 在每个波形旁写出 `<name>.processing.json`，其中 `encoded_waveform` 记录写入数值所用的单位及实际采样间隔。GUI 的处理结果导出也提供两项选项。波形、报告、侧车及 `--save-recipe` 统一校验目标并暂存。目标之间发生路径冲突时，即使允许覆盖也会拒绝。发布阶段若中途失败，会报告已写出的文件。
 - **多通道**：`--channel` 选择单个通道；省略时处理全部通道。GUI 的“要处理的通道”复选框与“查看通道”分离，可以一次处理多个通道而只绘制当前查看的一个，导出默认写出全部已处理通道并允许筛选。
 
-## GUI
+## 新版 ImGui GUI（重构第一阶段：G01–G02）
+
+新版 GUI 以单个记录工作空间为中心，使用 Dear ImGui + ImPlot 实现，不依赖 Qt。启动方式：
+
+```sh
+xmake f -m release --build_gui=n --build_imgui=y
+xmake build gmtools_imgui
+xmake run gmtools_imgui
+```
+
+窗口默认最大化（非全屏），普通窗口尺寸、主题和最近目录保存在用户配置目录的 `gui-settings.json` 中（可用环境变量 `GMTOOLS_GUI_CONFIG` 指定其他设置文件路径）。当前阶段范围如下：
+
+- **打开与导入**：点击“打开文件”（`Ctrl+O`）或把单个文件拖入窗口。程序在后台读取原始字节；只有解析无错误/警告、布局无歧义且采样间隔、物理量和单位完整可靠时才直接快速导入（通用文本还要求是 GMTools 自描述文本）。其余情况进入“导入设置”弹窗，可查看原文有限行预览或二进制头段信息，编辑格式、文本布局、采样覆盖、物理量/单位解释、标定、SAC 单位选项，加载/保存既有 Profile，应用文本建议，再“预览解析”或“确认导入”。失败、取消或过期预览不会替换当前记录；有未导出通道修改时，打开新文件或重新解析前会确认。文本预览与大文本解析均在后台执行。
+- **统一工作空间**：左侧显示当前文件摘要、通道列表、处理通道勾选、当前查看通道和分析对象。勾选“处理通道”与点击通道名称“切换查看”相互独立；取消勾选仍可查看该通道。第一阶段分析对象仅开放“原始数据”，处理后和对比选项明确禁用并提示 G03 接入。文件完整元数据、通道来源字段和诊断在“文件与通道详情”弹窗中查看；通道参数弹窗以草稿编辑显示名称、采样间隔/频率、物理量、单位解释、首样本 UTC、相对起点及 NSLC/SID，校验后一次性应用，取消不生效。
+- **单通道时程**：时程页以 ImPlot 绘制当前查看通道。已知采样间隔时横轴为首样本起算的经过时间，否则为 1-based 样本编号；缩放和平移限制在有效数据域。大范围绘图按像素区间保留真实首末与极值样本，非有限值处断线，不填零；悬浮显示通道、物理量数值、经过时间（有首样本 UTC 时同时显示绝对时间）与样本编号。导出、处理和分析始终使用完整原始样本，不使用显示缓存数据。
+- **原始波形导出**：顶部“导出波形”（`Ctrl+Shift+E`）打开全局导出窗口。数据来源目前明确为原始数据；导出通道默认复制主界面处理勾选，提供当前通道/主界面已勾选/全部快捷键并可在窗口内独立调整，未选通道时不允许执行。输出格式只列出当前构建实际支持写出的格式；单位、文本布局/表头/分隔符/精度、SAC 版本/单位模式、miniSEED 编码等由“按格式显示”的选项控制。输出文件名预览由核心 `plan_export` 生成，实际写出使用同一套核心命名与安全校验（源文件不可覆盖、默认不授权覆盖、多通道各自独立文件）。后台导出结束后列出实际写出的文件、数量、错误与诊断。
+- **其余页面与设置**：频谱分析、反应谱分析和地震动参数页已保留统一框架和当前通道上下文，并明确标注将在 G04 接入，不显示模拟曲线或假数据。时程页保留禁用的“信号处理（G03）”入口。顶部“批量转换”当前禁用（G05 迁移）。设置窗口提供浅色/深色主题、最近目录与导出设置记忆开关；完整中英文切换、跟随系统主题和旧 Qt 设置迁移安排在 G05。
+
+非视觉逻辑检查（无需图形显示）：
+
+```sh
+xmake f -m release --build_gui=n --build_imgui=y --build_tests=y
+xmake build gmtools_imgui_tests
+xmake run gmtools_imgui_tests
+```
+
+该测试覆盖快速导入判定、24 万点显示极值缓存、断线/悬浮定位、工作空间选择与版本语义，以及导出计划/覆盖/源保护；不替代用户对界面的手动验收。第一阶段的实测记录与未验证项（Windows、旧 Qt GUI 回归、实际桌面交互等）见[第一阶段实施报告](docs/dev/stage_2/2.20261220_gmtools_reconstruction_stage_1_report.md)。
+
+## 旧 Qt GUI（过渡期行为参照）
+
+> 过渡期说明：在 G06 完成实测复核前旧 Qt GUI 继续保留，仍是信号处理、分析、批量转换、预设管理和图片保存等未迁移功能的行为参照。以下内容描述旧 Qt GUI 及其与 CLI 共用的既有能力；这些功能在新版 ImGui GUI 中是否可用以上一节的第一阶段范围为准。完整迁移规划见[重构总体计划](docs/dev/stage_2/0.20261220_gmtools_reconstruction_overall_plan.md)。
 
 1. 点击 **Open file**、按 `Ctrl+O` 或拖入单个文件。解析窗口支持自动识别或手动选格式。
 2. 对照编号原文检查数据起始行、布局、列号、时间列和采样间隔。通用文本可以选择 **Apply text suggestions**、**Load profile** 或 **Save profile**。用 **Preview parse** 查看通道数、样本数、单位和诊断，再点击 **Import channels**。修改表单后，旧预览会失效；参数未变化时直接复用成功的预览结果。
@@ -339,6 +388,10 @@ xmake run gmtools batch one.at2 two.dat three.csv -o out/batch --to csv
 模块职责、此次整理的问题及人工检查项目见[架构与界面整理记录](docs/log/ARCHITECTURE_AND_UI_REVIEW.md)。
 
 ## 验收状态
+
+### 重构第一阶段（G01–G02）
+
+2026-12-20 在 Linux x86_64（GCC，xmake 3.1.3，无 Qt 配置）完成了 `--build_gui=n --build_imgui=y` 下的 `gmtools`、`gmtools_imgui` 与 `gmtools_imgui_tests` 构建；CLI 既有格式核验脚本中 Helena/Trinidad、台湾 SAC 和 legacy v1/provenance 项通过，Hualien miniSEED 因缺少可选 ObsPy 跳过，武汉原始样本未在本次环境中提供。新增非视觉逻辑测试全部通过；实际窗口渲染、鼠标交互与人工界面验收按规划由用户执行，Windows 构建和旧 Qt GUI 回归未在本次环境验证。基线、接口调整、完成项、未验证项与 G03 接入点见[第一阶段实施报告](docs/dev/stage_2/2.20261220_gmtools_reconstruction_stage_1_report.md)。
 
 第一阶段在 Linux 完成了四份真实样本验收、文本与 AT2 回读、输出冲突和单位验证，并在隔离的 X11 虚拟显示上核验了当时的 GUI 工作流。SAC 和 miniSEED 的验收范围按版本、字节序及编码单独记录，两者仍为实验性。Windows 验收待完成。[样本清单与 T0–T7 验收记录](docs/validation/GMTOOLS_PHASE1_RESULTS.md)
 

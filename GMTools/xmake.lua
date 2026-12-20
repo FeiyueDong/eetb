@@ -17,6 +17,18 @@ option("build_gui")
     set_description("Build the Qt 6 Widgets application")
 option_end()
 
+option("build_imgui")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build the Dear ImGui / ImPlot application (no Qt dependency)")
+option_end()
+
+option("build_tests")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build non-visual logic tests for the ImGui workspace and plotting helpers")
+option_end()
+
 option("enable_mseed")
     set_default(true)
     set_showmenu(true)
@@ -146,6 +158,15 @@ end
 
 add_requires("eigen >=3.3", {system = true})
 
+-- The new ImGui GUI is an independent target. Enabling it never pulls in Qt
+-- or Qt Linguist; the transitional Qt target above remains controlled solely
+-- by --build_gui.
+if has_config("build_imgui") then
+    includes("xmake/packages/n/nfd.lua")
+    add_requires("imgui 1.91.9", {configs = {glfw = true, opengl3 = true}})
+    add_requires("nfd 1.4.1")
+end
+
 target("gmtools_core")
     set_kind("static")
     set_default(false)
@@ -232,5 +253,45 @@ if has_config("build_gui") then
             assert(qt and qt.sdkver and semver.satisfies(qt.sdkver, ">=6.2.0 <7.0.0"),
                    "Qt 6.2 or newer 6.x is required; select a Qt 6 SDK with --qt=/path/to/Qt")
         end)
+    target_end()
+end
+
+if has_config("build_tests") then
+    target("gmtools_imgui_tests")
+        set_kind("binary")
+        add_deps("gmtools_core")
+        add_packages("nlohmann_json")
+        add_includedirs("src/gui_imgui")
+        add_files("tests/test_imgui_logic.cpp",
+                  "src/gui_imgui/common/axis.cpp",
+                  "src/gui_imgui/common/format.cpp",
+                  "src/gui_imgui/common/plot_series.cpp",
+                  "src/gui_imgui/workspace/workspace.cpp")
+        set_rundir("$(projectdir)")
+    target_end()
+end
+
+if has_config("build_imgui") then
+    target("gmtools_imgui")
+        set_kind("binary")
+        add_deps("gmtools_core")
+        add_packages("imgui", "glfw", "nfd", "nlohmann_json")
+        add_includedirs("src/gui_imgui", "third_party/implot")
+        add_files("src/gui_imgui/*.cpp",
+                  "src/gui_imgui/common/*.cpp",
+                  "src/gui_imgui/workspace/*.cpp",
+                  "src/gui_imgui/pages/*.cpp",
+                  "src/gui_imgui/dialogs/*.cpp",
+                  "third_party/implot/implot.cpp", "third_party/implot/implot_items.cpp")
+        if is_plat("linux") then
+            -- NFD's static Linux build uses the GTK3 backend.
+            add_syslinks("gtk-3", "gobject-2.0", "glib-2.0", "gdk-3", "pango-1.0", "cairo",
+                         "gdk_pixbuf-2.0", "GL", "dl", "pthread")
+        elseif is_plat("windows") then
+            add_syslinks("opengl32", "ole32", "uuid", "shell32", "user32", "gdi32", "imm32")
+        elseif is_plat("macosx") then
+            add_frameworks("Cocoa", "IOKit", "AppKit", "UniformTypeIdentifiers")
+        end
+        set_rundir("$(projectdir)")
     target_end()
 end

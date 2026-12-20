@@ -157,6 +157,13 @@ struct ExportResult {
     Diagnostics diagnostics;
 };
 
+// Pure planning step used by interactive exporters to show the exact file
+// names and conflicts that export_file() would use. It writes nothing.
+struct ExportPlan {
+    std::vector<std::filesystem::path> targets;
+    Diagnostics diagnostics;
+};
+
 struct FormatInfo {
     FormatId id;
     std::string_view name;
@@ -281,6 +288,8 @@ Diagnostics apply_overrides(Trace& trace, const Overrides& overrides);
 WriteResult write(const Trace& trace, const WriteOptions& options);
 ExportResult export_file(const FileData& data, const std::filesystem::path& input,
                          const ExportOptions& options);
+ExportPlan plan_export(const FileData& data, const std::filesystem::path& input,
+                       const ExportOptions& options);
 BatchResult convert_batch(const BatchOptions& options, const BatchProgress& progress = {},
                           const BatchStop& stop = {});
 

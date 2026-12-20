@@ -1,3 +1,4 @@
 /build/
 /.xmake/
 /.codex-attachments/
+/.xmake-global/
