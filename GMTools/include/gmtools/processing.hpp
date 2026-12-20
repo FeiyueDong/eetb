@@ -117,6 +117,29 @@ struct FileProcessingResult {
     Diagnostics diagnostics;
 };
 
+// Options and preview types for exporting processed traces together with
+// their processing history, report and recipe. Waveform channels are 1-based
+// positions in FileProcessingResult::traces (the core mapping), not source
+// channel numbers.
+struct ProcessingExportOptions {
+    std::optional<ExportOptions> waveform;
+    std::optional<std::filesystem::path> recipe_path;
+    std::optional<std::filesystem::path> report_path;
+    bool overwrite{};
+    bool history_sidecar{};
+};
+
+struct ProcessingExportPlan {
+    // All planned targets in publication order (waveforms, sidecars, report,
+    // recipe). Existence/overwrite authorization is checked by the caller.
+    std::vector<std::filesystem::path> targets;
+    std::vector<std::filesystem::path> waveform_targets;
+    std::vector<std::filesystem::path> history_targets;
+    std::optional<std::filesystem::path> report_target;
+    std::optional<std::filesystem::path> recipe_target;
+    Diagnostics diagnostics;
+};
+
 struct RecipeResult {
     ProcessingRecipe recipe;
     Diagnostics diagnostics;
@@ -137,6 +160,23 @@ std::string encode_processing_recipe(const ProcessingRecipe& recipe);
 RecipeResult load_processing_recipe(const std::filesystem::path& path);
 Diagnostics save_processing_recipe(const std::filesystem::path& path, const ProcessingRecipe& recipe,
                                    bool overwrite = false, const std::filesystem::path& protected_input = {});
+
+// Result export shared by the CLI and GUI. A successful processing result and
+// at least one trace are required; source_data is only used for diagnostics and
+// is never treated as a fallback for processed samples.
+ExportResult export_processing_result(const FileProcessingResult& result, const ProcessingRecipe& recipe,
+                                      const FileData& source_data, const std::filesystem::path& source,
+                                      const ProcessingExportOptions& options,
+                                      std::span<const std::filesystem::path> additional_inputs = {});
+
+// Pure planning counterpart of export_processing_result: uses the same target
+// names and channel mapping without writing or inspecting existing targets.
+ProcessingExportPlan plan_processing_export(const FileProcessingResult& result,
+                                            const ProcessingRecipe& recipe,
+                                            const FileData& source_data,
+                                            const std::filesystem::path& source,
+                                            const ProcessingExportOptions& options,
+                                            std::span<const std::filesystem::path> additional_inputs = {});
 
 std::string_view name(FilterMode mode);
 std::string_view name(ResampleMethod method);

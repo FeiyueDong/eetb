@@ -108,6 +108,10 @@ bool has_open_dialog(const App& app) {
            app.settings_dialog.open;
 }
 
+double steady_now_seconds() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 } // namespace
 
 App::~App() { shutdown(); }
@@ -221,6 +225,10 @@ void App::shutdown() {
     worker_done.store(true);
     task_kind = TaskKind::None;
     pending_complete = nullptr;
+    pending_analysis.clear();
+    active_analysis.reset();
+    auto_processing_pending = false;
+    manual_processing_pending = false;
 
     if (glfw_ready || window) {
         std::string error;
@@ -316,8 +324,11 @@ bool App::confirm_if_unexported(std::function<void()> proceed) {
     return true;
 }
 
-bool App::start_task(TaskKind kind, std::string label, std::function<void()> work,
-                     std::function<void()> complete) {
+bool App::start_task(TaskKind kind, std::string label,
+                     std::function<void(std::stop_token)> work,
+                     std::function<void()> complete,
+                     std::optional<AnalysisRequest> analysis,
+                     bool automatic_processing) {
     poll_tasks();
     if (busy()) {
         set_status("当前有任务正在执行，请稍后再试");
@@ -329,12 +340,15 @@ bool App::start_task(TaskKind kind, std::string label, std::function<void()> wor
     task_label = std::move(label);
     task_error.clear();
     pending_complete = std::move(complete);
+    active_analysis = analysis;
+    processing_task_automatic = automatic_processing;
+    task_stop_requested.store(false, std::memory_order_release);
     worker_done.store(false, std::memory_order_release);
     ++task_generation;
-    worker = std::jthread([this, work = std::move(work)](std::stop_token) {
+    worker = std::jthread([this, work = std::move(work)](std::stop_token stop) {
         try {
             if (work)
-                work();
+                work(stop);
         } catch (const std::exception& problem) {
             task_error = problem.what();
         } catch (...) {
@@ -345,6 +359,14 @@ bool App::start_task(TaskKind kind, std::string label, std::function<void()> wor
             glfwPostEmptyEvent();
     });
     return true;
+}
+
+void App::request_cancel_task() {
+    if (!busy())
+        return;
+    task_stop_requested.store(true, std::memory_order_release);
+    if (worker.joinable())
+        worker.request_stop();
 }
 
 void App::poll_tasks() {
@@ -360,6 +382,625 @@ void App::poll_tasks() {
     task_label.clear();
     if (complete)
         complete();
+    active_analysis.reset();
+    processing_task_automatic = false;
+    task_stop_requested.store(false, std::memory_order_release);
+}
+
+std::vector<std::size_t> App::missing_checked_channels() const {
+    const auto& ws = workspace;
+    if (!ws.record.valid() || ws.processing.recipe.operations.empty())
+        return {};
+    std::vector<std::size_t> missing;
+    for (const auto channel : ws.checked_channels())
+        if (!ws.processing_result_valid(channel - 1))
+            missing.push_back(channel);
+    return missing;
+}
+
+void App::schedule_auto_processing(double delay_seconds) {
+    auto& ws = workspace;
+    if (!ws.record.valid() || !ws.processing.auto_update ||
+        ws.processing.recipe.operations.empty() || missing_checked_channels().empty()) {
+        auto_processing_pending = false;
+        return;
+    }
+    auto_processing_pending = true;
+    auto_processing_deadline = steady_now_seconds() + delay_seconds;
+}
+
+void App::request_manual_processing() {
+    auto& ws = workspace;
+    if (!ws.record.valid())
+        return;
+    if (ws.processing.recipe.operations.empty()) {
+        set_status("处理配方为空：请先添加至少一个处理步骤。");
+        return;
+    }
+    if (ws.checked_channels().empty()) {
+        set_status("没有勾选处理通道；请先在侧栏勾选至少一个通道。");
+        return;
+    }
+    manual_processing_pending = true;
+    auto_processing_pending = false;
+    service_tasks();
+    if (manual_processing_pending)
+        set_status("等待当前任务结束后执行处理…");
+}
+
+void App::on_recipe_changed() {
+    auto& ws = workspace;
+    if (!ws.record.valid())
+        return;
+    ws.mark_recipe_changed();
+    manual_processing_pending = false;
+    if (task_kind == TaskKind::Process)
+        request_cancel_task();
+    if (task_kind == TaskKind::Analysis && active_analysis &&
+        active_analysis->source == AnalysisSource::Processed)
+        request_cancel_task();
+    std::erase_if(pending_analysis, [](const AnalysisRequest& request) {
+        return request.source == AnalysisSource::Processed;
+    });
+    if (ws.processing.auto_update && !ws.processing.recipe.operations.empty())
+        schedule_auto_processing();
+    else
+        auto_processing_pending = false;
+}
+
+void App::on_channel_edited(bool semantic) {
+    if (!semantic)
+        return;
+    if (task_kind == TaskKind::Analysis && active_analysis &&
+        active_analysis->channel == workspace.selection.view_channel)
+        request_cancel_task();
+    if (workspace.processing.auto_update && !workspace.processing.recipe.operations.empty())
+        schedule_auto_processing();
+}
+
+void App::on_processing_selection_changed() {
+    if (workspace.processing.auto_update && !workspace.processing.recipe.operations.empty())
+        schedule_auto_processing(0.20);
+}
+
+void App::on_auto_update_toggled(bool enabled) {
+    workspace.processing.auto_update = enabled;
+    if (!enabled) {
+        auto_processing_pending = false;
+        if (task_kind == TaskKind::Process && processing_task_automatic)
+            request_cancel_task();
+        return;
+    }
+    schedule_auto_processing();
+}
+
+void App::clear_pending_background_work() {
+    auto_processing_pending = false;
+    manual_processing_pending = false;
+    pending_analysis.clear();
+}
+
+bool App::analysis_request_pending(const AnalysisRequest& request) const {
+    const auto& ws = workspace;
+    if (request.channel >= ws.record.channel_count())
+        return false;
+    if (request.source == AnalysisSource::Processed && !ws.processing_result_valid(request.channel))
+        return false;
+    switch (request.type) {
+    case AnalysisTaskType::Spectrum:
+        return ws.spectrum_slot_status(request.channel, request.source) ==
+               AnalysisSlotStatus::Pending;
+    case AnalysisTaskType::ResponseSpectrum:
+        return ws.response_slot_status(request.channel, request.source) ==
+               AnalysisSlotStatus::Pending;
+    case AnalysisTaskType::GroundMotion:
+        return ws.ground_motion_slot_status(request.channel, request.source) ==
+               AnalysisSlotStatus::Pending;
+    }
+    return false;
+}
+
+void App::ensure_analysis(AnalysisTaskType type, std::size_t channel, AnalysisSource source) {
+    auto& ws = workspace;
+    if (!ws.record.valid() || channel >= ws.record.channel_count())
+        return;
+    if (source == AnalysisSource::Processed && !ws.processing_result_valid(channel))
+        return;
+    AnalysisSlotStatus status = AnalysisSlotStatus::Empty;
+    switch (type) {
+    case AnalysisTaskType::Spectrum:
+        status = ws.spectrum_slot_status(channel, source);
+        break;
+    case AnalysisTaskType::ResponseSpectrum:
+        status = ws.response_slot_status(channel, source);
+        break;
+    case AnalysisTaskType::GroundMotion:
+        status = ws.ground_motion_slot_status(channel, source);
+        break;
+    }
+    if (status != AnalysisSlotStatus::Empty)
+        return;
+    queue_analysis({type, channel, source});
+}
+
+void App::force_analysis(AnalysisTaskType type, std::size_t channel, AnalysisSource source) {
+    auto& ws = workspace;
+    if (!ws.record.valid() || channel >= ws.record.channel_count())
+        return;
+    if (source == AnalysisSource::Processed && !ws.processing_result_valid(channel))
+        return;
+    const AnalysisRequest request{type, channel, source};
+    if (active_analysis && active_analysis->type == type && active_analysis->channel == channel &&
+        active_analysis->source == source)
+        return;
+    if (std::ranges::any_of(pending_analysis, [&](const AnalysisRequest& pending) {
+            return pending.type == type && pending.channel == channel && pending.source == source;
+        }))
+        return;
+    switch (type) {
+    case AnalysisTaskType::Spectrum:
+        ws.analysis.spectrum_slot(channel, source) =
+            AnalysisSlot<Spectrum, SpectrumOptions>{};
+        break;
+    case AnalysisTaskType::ResponseSpectrum:
+        ws.analysis.response_slot(channel, source) =
+            AnalysisSlot<ResponseSpectrum, ResponseSpectrumOptions>{};
+        break;
+    case AnalysisTaskType::GroundMotion:
+        ws.analysis.ground_motion_slot(channel, source) = GroundMotionSlot{};
+        break;
+    }
+    queue_analysis(request);
+}
+
+void App::cancel_active_analysis(AnalysisTaskType type) {
+    auto& ws = workspace;
+    const auto reset_slot = [&ws](const AnalysisRequest& request) {
+        if (!ws.record.record || request.channel >= ws.record.channel_count())
+            return;
+        switch (request.type) {
+        case AnalysisTaskType::Spectrum:
+            if (request.channel < ws.analysis.spectrum_slots.size())
+                ws.analysis.spectrum_slot(request.channel, request.source) =
+                    AnalysisSlot<Spectrum, SpectrumOptions>{};
+            break;
+        case AnalysisTaskType::ResponseSpectrum:
+            if (request.channel < ws.analysis.response_slots.size())
+                ws.analysis.response_slot(request.channel, request.source) =
+                    AnalysisSlot<ResponseSpectrum, ResponseSpectrumOptions>{};
+            break;
+        case AnalysisTaskType::GroundMotion:
+            if (request.channel < ws.analysis.ground_motion_slots.size())
+                ws.analysis.ground_motion_slot(request.channel, request.source) =
+                    GroundMotionSlot{};
+            break;
+        }
+    };
+    std::erase_if(pending_analysis, [&](const AnalysisRequest& request) {
+        if (request.type != type)
+            return false;
+        reset_slot(request);
+        return true;
+    });
+    if (active_analysis && active_analysis->type == type) {
+        reset_slot(*active_analysis);
+        request_cancel_task();
+    }
+}
+
+void App::queue_analysis(const AnalysisRequest& request) {
+    auto& ws = workspace;
+    if (!ws.record.valid() || request.channel >= ws.record.channel_count())
+        return;
+    if (request.source == AnalysisSource::Processed &&
+        !ws.processing_result_valid(request.channel))
+        return;
+    if (active_analysis && active_analysis->type == request.type &&
+        active_analysis->channel == request.channel && active_analysis->source == request.source)
+        return;
+    if (std::ranges::any_of(pending_analysis, [&](const AnalysisRequest& pending) {
+            return pending.type == request.type && pending.channel == request.channel &&
+                   pending.source == request.source;
+        }))
+        return;
+
+    const auto channel_version = ws.record.channel_versions.at(request.channel);
+    const auto recipe_version = request.source == AnalysisSource::Processed
+                                    ? ws.processing.recipe_version
+                                    : 0;
+    const auto result_version = request.source == AnalysisSource::Processed
+                                    ? ws.processed_result_version(request.channel)
+                                    : 0;
+    switch (request.type) {
+    case AnalysisTaskType::Spectrum: {
+        if (ws.spectrum_slot_status(request.channel, request.source) != AnalysisSlotStatus::Empty)
+            return;
+        auto& slot = ws.analysis.spectrum_slot(request.channel, request.source);
+        slot = AnalysisSlot<Spectrum, SpectrumOptions>{};
+        slot.status = AnalysisSlotStatus::Pending;
+        slot.token = ++analysis_token;
+        slot.channel_version = channel_version;
+        slot.recipe_version = recipe_version;
+        slot.result_version = result_version;
+        slot.options = ws.analysis.spectrum_options;
+        slot.options.stop = {};
+        break;
+    }
+    case AnalysisTaskType::ResponseSpectrum: {
+        if (ws.response_slot_status(request.channel, request.source) != AnalysisSlotStatus::Empty)
+            return;
+        auto& slot = ws.analysis.response_slot(request.channel, request.source);
+        slot = AnalysisSlot<ResponseSpectrum, ResponseSpectrumOptions>{};
+        slot.status = AnalysisSlotStatus::Pending;
+        slot.token = ++analysis_token;
+        slot.channel_version = channel_version;
+        slot.recipe_version = recipe_version;
+        slot.result_version = result_version;
+        slot.options = ws.analysis.response_options;
+        slot.options.stop = {};
+        break;
+    }
+    case AnalysisTaskType::GroundMotion: {
+        if (ws.ground_motion_slot_status(request.channel, request.source) !=
+            AnalysisSlotStatus::Empty)
+            return;
+        auto& slot = ws.analysis.ground_motion_slot(request.channel, request.source);
+        slot = GroundMotionSlot{};
+        slot.status = AnalysisSlotStatus::Pending;
+        slot.token = ++analysis_token;
+        slot.channel_version = channel_version;
+        slot.recipe_version = recipe_version;
+        slot.result_version = result_version;
+        slot.integration = ws.analysis.integration_scheme;
+        break;
+    }
+    }
+    pending_analysis.push_back(request);
+    service_tasks();
+}
+
+bool App::start_processing_task(std::vector<std::size_t> channels, bool automatic) {
+    auto& ws = workspace;
+    if (busy() || !ws.record.valid() || ws.processing.recipe.operations.empty())
+        return false;
+    std::sort(channels.begin(), channels.end());
+    channels.erase(std::unique(channels.begin(), channels.end()), channels.end());
+    channels.erase(std::remove_if(channels.begin(), channels.end(), [&](std::size_t channel) {
+                       return channel == 0 || channel > ws.record.channel_count();
+                   }),
+                   channels.end());
+    if (channels.empty())
+        return false;
+
+    const std::shared_ptr<const ReadResult> snapshot = ws.record.record;
+    const ProcessingRecipe recipe = ws.processing.recipe;
+    const auto recipe_version = ws.processing.recipe_version;
+    const auto generation = ws.record.generation;
+    const auto channel_versions = ws.record.channel_versions;
+    auto outcome = std::make_shared<FileProcessingResult>();
+    const std::size_t channel_count = channels.size();
+    const bool started = start_task(
+        TaskKind::Process, "正在处理 " + std::to_string(channel_count) + " 个通道…",
+        [snapshot, recipe, channels, outcome](std::stop_token stop) {
+            ProcessingRequest request;
+            request.recipe = recipe;
+            request.channels = channels;
+            request.include_file_data = false;
+            request.stop = [stop] { return stop.stop_requested(); };
+            *outcome = process_file(snapshot->data, request);
+        },
+        [this, outcome, recipe, recipe_version, channel_versions, generation, channels] {
+            auto& work = workspace;
+            if (work.record.generation != generation ||
+                work.processing.recipe_version != recipe_version) {
+                set_status("处理任务已过期，旧结果未发布。");
+                return;
+            }
+            if (!task_error.empty()) {
+                Diagnostics diagnostics{{Severity::Error, "processing", task_error, 0, 0, 0}};
+                work.record_processing_failure(gmtools::ProcessingState::Failed, diagnostics,
+                                               channels, recipe_version);
+                set_status("信号处理失败：" + task_error);
+                return;
+            }
+            if (!outcome || outcome->state != gmtools::ProcessingState::Succeeded ||
+                has_errors(outcome->diagnostics)) {
+                const auto state =
+                    outcome ? outcome->state : gmtools::ProcessingState::Failed;
+                Diagnostics diagnostics = outcome ? outcome->diagnostics : Diagnostics{};
+                if (diagnostics.empty() && state == gmtools::ProcessingState::Failed)
+                    diagnostics.push_back(
+                        {Severity::Error, "processing", "处理未返回结果", 0, 0, 0});
+                work.record_processing_failure(state, diagnostics, channels, recipe_version);
+                if (state == gmtools::ProcessingState::Cancelled)
+                    set_status("信号处理已取消，未发布部分结果。");
+                else
+                    set_status("信号处理失败，未发布部分结果；详情见时程分析页诊断。");
+                return;
+            }
+            if (!work.publish_processing_result(*outcome, recipe, recipe_version,
+                                                channel_versions, generation)) {
+                set_status("处理结果与当前源数据或配方不一致，已拒绝发布。");
+                return;
+            }
+            set_status("已完成 " + std::to_string(channels.size()) +
+                       " 个通道的信号处理；可切换原始/处理后/对比查看。");
+            if (work.processing.auto_update &&
+                !work.processing.recipe.operations.empty() && !missing_checked_channels().empty())
+                schedule_auto_processing();
+        },
+        std::nullopt, automatic);
+    if (!started)
+        set_status("无法启动处理任务：当前有其他后台任务正在执行。");
+    return started;
+}
+
+bool App::start_analysis_task(const AnalysisRequest& request) {
+    auto& ws = workspace;
+    if (busy() || !analysis_request_pending(request))
+        return false;
+    const auto& record = ws.record;
+    const auto channel = request.channel;
+    if (channel >= record.channel_count())
+        return false;
+    const auto generation = record.generation;
+    const auto channel_version = record.channel_versions.at(channel);
+    const auto recipe_version =
+        request.source == AnalysisSource::Processed ? ws.processing.recipe_version : 0;
+    const auto result_version =
+        request.source == AnalysisSource::Processed ? ws.processed_result_version(channel) : 0;
+
+    std::shared_ptr<const ReadResult> record_snapshot;
+    std::shared_ptr<const Trace> processed_snapshot;
+    if (request.source == AnalysisSource::Original) {
+        record_snapshot = record.record;
+    } else {
+        const auto* result = ws.processing.result_for(channel);
+        if (!result)
+            return false;
+        processed_snapshot = std::make_shared<Trace>(result->trace);
+    }
+    const auto channel_label = std::to_string(channel + 1);
+    const std::string source_label =
+        request.source == AnalysisSource::Original ? "原始" : "处理后";
+    switch (request.type) {
+    case AnalysisTaskType::Spectrum: {
+        const auto options = ws.analysis.spectrum_options;
+        const auto token = ws.analysis.spectrum_slot(channel, request.source).token;
+        auto result = std::make_shared<Spectrum>();
+        auto diagnostics = std::make_shared<Diagnostics>();
+        auto complete = [this, request, generation, channel_version, recipe_version,
+                         result_version, options, result, diagnostics, token, source_label,
+                         channel_label] {
+            auto& work = workspace;
+            if (work.record.generation != generation ||
+                request.channel >= work.record.channel_count() ||
+                work.record.channel_versions[request.channel] != channel_version ||
+                (request.source == AnalysisSource::Processed &&
+                 (!work.processing_result_valid(request.channel) ||
+                  work.processing.recipe_version != recipe_version ||
+                  work.processed_result_version(request.channel) != result_version)))
+                return;
+            auto& slot = work.analysis.spectrum_slot(request.channel, request.source);
+            if (slot.status != AnalysisSlotStatus::Pending ||
+                slot.token != token ||
+                slot.channel_version != channel_version ||
+                slot.recipe_version != recipe_version ||
+                slot.result_version != result_version)
+                return;
+            if (task_stop_requested.load(std::memory_order_acquire) || !task_error.empty()) {
+                slot = AnalysisSlot<Spectrum, SpectrumOptions>{};
+                if (!task_error.empty())
+                    set_status("频谱计算失败：" + task_error);
+                return;
+            }
+            slot.options = options;
+            slot.options.stop = {};
+            slot.result = *result;
+            slot.diagnostics = *diagnostics;
+            slot.status = result->available ? AnalysisSlotStatus::Valid
+                                            : AnalysisSlotStatus::Failed;
+            set_status(result->available
+                           ? "频谱计算完成（" + source_label + "通道 " + channel_label + "）。"
+                           : "频谱计算未产生可用结果；请查看诊断。");
+        };
+        const bool started = start_task(
+            TaskKind::Analysis, "正在计算频谱（" + source_label + "通道 " + channel_label + "）…",
+            [record_snapshot, processed_snapshot, channel, options, result, diagnostics](
+                std::stop_token stop) {
+                const Trace& trace = record_snapshot ? record_snapshot->data.traces[channel]
+                                                     : *processed_snapshot;
+                SpectrumOptions request_options = options;
+                request_options.stop = [stop] { return stop.stop_requested(); };
+                *result = calculate_spectrum(trace, request_options, *diagnostics);
+            },
+            std::move(complete), request);
+        return started;
+    }
+    case AnalysisTaskType::ResponseSpectrum: {
+        const auto options = ws.analysis.response_options;
+        const auto token = ws.analysis.response_slot(channel, request.source).token;
+        auto result = std::make_shared<ResponseSpectrum>();
+        auto diagnostics = std::make_shared<Diagnostics>();
+        auto complete = [this, request, generation, channel_version, recipe_version,
+                         result_version, options, result, diagnostics, token, source_label,
+                         channel_label] {
+            auto& work = workspace;
+            if (work.record.generation != generation ||
+                request.channel >= work.record.channel_count() ||
+                work.record.channel_versions[request.channel] != channel_version ||
+                (request.source == AnalysisSource::Processed &&
+                 (!work.processing_result_valid(request.channel) ||
+                  work.processing.recipe_version != recipe_version ||
+                  work.processed_result_version(request.channel) != result_version)))
+                return;
+            auto& slot = work.analysis.response_slot(request.channel, request.source);
+            if (slot.status != AnalysisSlotStatus::Pending ||
+                slot.token != token ||
+                slot.channel_version != channel_version ||
+                slot.recipe_version != recipe_version ||
+                slot.result_version != result_version)
+                return;
+            if (task_stop_requested.load(std::memory_order_acquire) || !task_error.empty()) {
+                slot = AnalysisSlot<ResponseSpectrum, ResponseSpectrumOptions>{};
+                if (!task_error.empty())
+                    set_status("反应谱计算失败：" + task_error);
+                return;
+            }
+            slot.options = options;
+            slot.options.stop = {};
+            slot.result = *result;
+            slot.diagnostics = *diagnostics;
+            slot.status = result->available ? AnalysisSlotStatus::Valid
+                                            : AnalysisSlotStatus::Failed;
+            set_status(result->available
+                           ? "弹性反应谱计算完成（" + source_label + "通道 " + channel_label + "）。"
+                           : "弹性反应谱未产生可用结果；请查看诊断。");
+        };
+        const bool started = start_task(
+            TaskKind::Analysis, "正在计算弹性反应谱（" + source_label + "通道 " + channel_label + "）…",
+            [record_snapshot, processed_snapshot, channel, options, result, diagnostics](
+                std::stop_token stop) {
+                const Trace& trace = record_snapshot ? record_snapshot->data.traces[channel]
+                                                     : *processed_snapshot;
+                ResponseSpectrumOptions request_options = options;
+                request_options.stop = [stop] { return stop.stop_requested(); };
+                *result = calculate_response_spectrum(trace, request_options, *diagnostics);
+            },
+            std::move(complete), request);
+        return started;
+    }
+    case AnalysisTaskType::GroundMotion: {
+        const auto scheme = ws.analysis.integration_scheme;
+        const auto token = ws.analysis.ground_motion_slot(channel, request.source).token;
+        auto result = std::make_shared<GroundMotionResult>();
+        auto diagnostics = std::make_shared<Diagnostics>();
+        auto complete = [this, request, generation, channel_version, recipe_version,
+                         result_version, scheme, result, diagnostics, token, source_label,
+                         channel_label] {
+            auto& work = workspace;
+            if (work.record.generation != generation ||
+                request.channel >= work.record.channel_count() ||
+                work.record.channel_versions[request.channel] != channel_version ||
+                (request.source == AnalysisSource::Processed &&
+                 (!work.processing_result_valid(request.channel) ||
+                  work.processing.recipe_version != recipe_version ||
+                  work.processed_result_version(request.channel) != result_version)))
+                return;
+            auto& slot = work.analysis.ground_motion_slot(request.channel, request.source);
+            if (slot.status != AnalysisSlotStatus::Pending ||
+                slot.token != token ||
+                slot.channel_version != channel_version ||
+                slot.recipe_version != recipe_version ||
+                slot.result_version != result_version ||
+                slot.integration != scheme)
+                return;
+            if (task_stop_requested.load(std::memory_order_acquire) || !task_error.empty()) {
+                slot = GroundMotionSlot{};
+                if (!task_error.empty())
+                    set_status("地震动参数计算失败：" + task_error);
+                return;
+            }
+            slot.result = *result;
+            slot.diagnostics = *diagnostics;
+            slot.status = result->statistics_available || result->intensity.available
+                              ? AnalysisSlotStatus::Valid
+                              : AnalysisSlotStatus::Failed;
+            set_status(slot.status == AnalysisSlotStatus::Valid
+                           ? "地震动参数计算完成（" + source_label + "通道 " + channel_label + "）。"
+                           : "地震动参数未产生可用结果；请查看诊断。");
+        };
+        const bool started = start_task(
+            TaskKind::Analysis, "正在计算地震动参数（" + source_label + "通道 " + channel_label + "）…",
+            [record_snapshot, processed_snapshot, channel, scheme, result, diagnostics](
+                std::stop_token) {
+                const Trace& trace = record_snapshot ? record_snapshot->data.traces[channel]
+                                                     : *processed_snapshot;
+                Diagnostics statistics_diagnostics;
+                result->statistics = calculate_statistics(trace, statistics_diagnostics);
+                const bool statistics_ok =
+                    !has_errors(statistics_diagnostics) && result->statistics.samples > 0;
+                Diagnostics intensity_diagnostics;
+                IntensityOptions intensity_options;
+                intensity_options.integration = scheme;
+                result->intensity = calculate_intensity(trace, intensity_options, intensity_diagnostics);
+                result->statistics_available = statistics_ok;
+                *diagnostics = statistics_diagnostics;
+                diagnostics->insert(diagnostics->end(), intensity_diagnostics.begin(),
+                                    intensity_diagnostics.end());
+            },
+            std::move(complete), request);
+        return started;
+    }
+    }
+    return false;
+}
+
+void App::service_tasks() {
+    if (shutdown_done)
+        return;
+    auto& ws = workspace;
+    if (!ws.record.valid()) {
+        auto_processing_pending = false;
+        manual_processing_pending = false;
+        pending_analysis.clear();
+        return;
+    }
+    if (!ws.processing.auto_update || ws.processing.recipe.operations.empty())
+        auto_processing_pending = false;
+    const double now = steady_now_seconds();
+    const bool auto_due = ws.processing.auto_update && auto_processing_pending &&
+                          now >= auto_processing_deadline;
+    const bool want_process = manual_processing_pending || auto_due;
+
+    if (busy()) {
+        // 简单的单任务优先级：新的处理请求优先于可取消的分析任务。
+        if (want_process && task_kind == TaskKind::Analysis)
+            request_cancel_task();
+        return;
+    }
+    if (has_open_dialog(*this))
+        return;
+
+    if (want_process) {
+        const bool manual = manual_processing_pending;
+        std::vector<std::size_t> channels =
+            manual ? ws.checked_channels() : missing_checked_channels();
+        if (manual)
+            manual_processing_pending = false;
+        if (auto_due)
+            auto_processing_pending = false;
+        if (ws.processing.recipe.operations.empty() || channels.empty()) {
+            if (manual)
+                set_status("没有可处理的有效通道或处理配方。");
+            return;
+        }
+        // 新处理结果会使已有处理后分析失效，排队中的处理后请求不再适用。
+        std::erase_if(pending_analysis, [](const AnalysisRequest& request) {
+            return request.source == AnalysisSource::Processed;
+        });
+        if (!start_processing_task(std::move(channels), !manual)) {
+            if (manual)
+                manual_processing_pending = true;
+            else {
+                auto_processing_pending = true;
+                auto_processing_deadline = now + 0.05;
+            }
+        }
+        return;
+    }
+
+    while (!pending_analysis.empty()) {
+        const auto request = pending_analysis.front();
+        pending_analysis.pop_front();
+        if (!analysis_request_pending(request))
+            continue;
+        if (!start_analysis_task(request)) {
+            pending_analysis.push_front(request);
+            break;
+        }
+        break;
+    }
 }
 
 void App::choose_file() {
@@ -393,9 +1034,10 @@ void App::start_load_file(std::filesystem::path path) {
     auto outcome = std::make_shared<LoadOutcome>();
     outcome->path = path;
     const std::string file = file_name_utf8(path);
+    clear_pending_background_work();
     const bool started = start_task(
         TaskKind::OpenFile, "正在读取 " + file + "…",
-        [path, outcome] {
+        [path, outcome](std::stop_token) {
             outcome->input = std::make_shared<InputFile>(load_file(path));
             outcome->loaded = true;
             if (!has_errors(outcome->input->diagnostics))
@@ -445,6 +1087,7 @@ void App::commit_parsed(std::filesystem::path path, std::shared_ptr<const InputF
     const auto file = file_name_utf8(path);
     workspace.commit_import(path, std::move(input), std::move(options), std::move(result),
                             std::move(import_method));
+    clear_pending_background_work();
     if (settings.remember_directories) {
         const auto parent = path.parent_path();
         settings.last_input_dir = path_to_utf8(parent.empty() ? std::filesystem::path{"."} : parent);
@@ -458,6 +1101,8 @@ void App::commit_parsed(std::filesystem::path path, std::shared_ptr<const InputF
     if (diagnostics)
         message += "，" + std::to_string(diagnostics) + " 条诊断";
     set_status(message);
+    if (workspace.processing.auto_update && !workspace.processing.recipe.operations.empty())
+        schedule_auto_processing();
     if (window) {
         const std::string title = file + " · GMTools";
         glfwSetWindowTitle(window, title.c_str());
@@ -593,11 +1238,15 @@ void App::draw_sidebar() {
     const std::size_t checked = ws.selection.checked_count();
     muted_text("已勾选处理 " + std::to_string(checked) + " / " + std::to_string(data.traces.size()));
     ImGui::SameLine();
-    if (ImGui::SmallButton("全选"))
+    if (ImGui::SmallButton("全选")) {
         ws.selection.select_all(true);
+        on_processing_selection_changed();
+    }
     ImGui::SameLine();
-    if (ImGui::SmallButton("清空"))
+    if (ImGui::SmallButton("清空")) {
         ws.selection.select_all(false);
+        on_processing_selection_changed();
+    }
     ImGui::PushTextWrapPos(0.0f);
     muted_text("勾选处理通道，点击名称切换查看；查看不受勾选限制。");
     ImGui::PopTextWrapPos();
@@ -609,8 +1258,10 @@ void App::draw_sidebar() {
         const auto& trace = data.traces[i];
         bool selected = i < ws.selection.processing_selected.size() && ws.selection.processing_selected[i];
         if (ImGui::Checkbox("##process_channel", &selected)) {
-            if (i < ws.selection.processing_selected.size())
+            if (i < ws.selection.processing_selected.size()) {
                 ws.selection.processing_selected[i] = selected;
+                on_processing_selection_changed();
+            }
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("勾选/取消后续处理通道（不改变查看通道）");
@@ -632,21 +1283,25 @@ void App::draw_sidebar() {
     ImGui::Spacing();
     ImGui::Separator();
     section_heading("分析对象");
-    ImGui::RadioButton("原始数据", ws.selection.analysis_object == AnalysisObject::Original);
+    if (ImGui::RadioButton("原始数据", ws.selection.analysis_object == AnalysisObject::Original))
+        ws.set_analysis_object(AnalysisObject::Original);
     ImGui::SameLine();
-    ImGui::BeginDisabled(true);
-    ImGui::RadioButton("处理后", false);
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("处理后数据将在 G03 阶段接入");
+    const bool has_processed = ws.processing_result_valid(ws.selection.view_channel);
+    if (ImGui::RadioButton("处理后", ws.selection.analysis_object == AnalysisObject::Processed))
+        ws.set_analysis_object(AnalysisObject::Processed);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(has_processed ? "查看当前通道的有效处理后结果"
+                                        : "当前通道缺少有效处理结果；选中后会明确提示，不会回退为原始数据");
     ImGui::SameLine();
-    ImGui::BeginDisabled(true);
-    ImGui::RadioButton("对比", false);
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("原始/处理后对比将在 G03 阶段接入");
+    if (ImGui::RadioButton("对比", ws.selection.analysis_object == AnalysisObject::Compare))
+        ws.set_analysis_object(AnalysisObject::Compare);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("原始与处理后对比；两侧分别检查有效性并明确标注缺失侧");
     ImGui::PushTextWrapPos(0.0f);
-    muted_text("第一阶段只开放原始数据；处理结果与对比不会以假数据出现。");
+    if (has_processed)
+        muted_text("当前通道处理结果有效；四个页面共享此数据来源选择。");
+    else
+        muted_text("当前通道尚无与当前配方/源数据一致的处理结果；处理后与对比不会伪造数据。");
     ImGui::PopTextWrapPos();
 
     ImGui::Spacing();
@@ -802,9 +1457,12 @@ void App::draw_modals() {
 
 int App::run() {
     while (!glfwWindowShouldClose(window)) {
-        const double wait_seconds = busy() ? 0.02 : 0.05;
+        const bool awaiting_work =
+            auto_processing_pending || manual_processing_pending || !pending_analysis.empty();
+        const double wait_seconds = busy() ? 0.02 : (awaiting_work ? 0.01 : 0.05);
         glfwWaitEventsTimeout(wait_seconds);
         poll_tasks();
+        service_tasks();
 
         if (!dropped_paths.empty()) {
             const bool multiple = dropped_paths.size() > 1;
@@ -830,6 +1488,7 @@ int App::run() {
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
         draw_ui();
+        service_tasks();
         ImGui::Render();
 
         int width = 0;

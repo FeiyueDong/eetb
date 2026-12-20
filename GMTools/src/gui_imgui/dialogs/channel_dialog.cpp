@@ -9,6 +9,7 @@
 #include <misc/cpp/imgui_stdlib.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -78,7 +79,7 @@ void ChannelDialogState::close_dialog() {
 
 bool ChannelDialogState::apply(App& app) {
     auto& ws = app.workspace;
-    Trace* current = ws.trace_at(channel);
+    const Trace* current = ws.trace_at(channel);
     if (!current) {
         error_text = "当前记录或通道已经不存在，无法应用修改。";
         return false;
@@ -103,7 +104,6 @@ bool ChannelDialogState::apply(App& app) {
             overrides.unit = unit;
 
         const std::string new_name = trim(name);
-        const bool name_changed = new_name != current->name;
         const std::string new_start = trim(start_utc);
         const std::string new_relative = trim(relative_start);
         const std::string new_network = trim(network);
@@ -143,35 +143,69 @@ bool ChannelDialogState::apply(App& app) {
             }
         }
 
-        const bool semantic = overrides.dt_seconds || overrides.fs_hz || overrides.quantity || overrides.unit ||
-                              start_changed || relative_changed;
-        const bool any_change = name_changed || start_changed || relative_changed || network_changed ||
-                                station_changed || location_changed || channel_changed || source_changed ||
-                                overrides.dt_seconds || overrides.fs_hz || overrides.quantity || overrides.unit;
-        if (!any_change) {
-            error_text.clear();
-            return true;
+        // 全部修改先只应用到一个校验副本上，再按实际解释结果比较是否真的
+        // 有变化。等价采样率/间隔、相同时间量或格式不同的输入都不触发版本变化。
+        Trace probe = *current;
+        const auto override_diags = apply_overrides(probe, overrides);
+        if (has_errors(override_diags)) {
+            error_text = diagnostic_text(override_diags);
+            return false;
         }
-
-        // 先在副本上完成全部校验，再一次性提交，避免部分应用。
-        Trace working = *current;
-        Trace probe;
-        probe.attributes = working.attributes;
-        probe.start_time = working.start_time;
-        probe.relative_start_seconds = working.relative_start_seconds;
         const auto metadata_diags = edit_metadata(probe, edits);
         if (has_errors(metadata_diags)) {
             error_text = diagnostic_text(metadata_diags);
             return false;
         }
-        const auto override_diags = apply_overrides(working, overrides);
-        if (has_errors(override_diags)) {
-            error_text = diagnostic_text(override_diags);
+
+        const bool sampling_changed =
+            !equivalent_optional_number(probe.dt_seconds, current->dt_seconds);
+        const bool quantity_changed = probe.quantity != current->quantity;
+        const bool unit_changed = probe.unit != current->unit;
+        const bool start_changed_actual = probe.start_time != current->start_time;
+        const bool relative_changed_actual =
+            !equivalent_optional_number(probe.relative_start_seconds,
+                                        current->relative_start_seconds);
+        const bool semantic = sampling_changed || quantity_changed || unit_changed ||
+                              start_changed_actual || relative_changed_actual;
+        const bool name_changed = new_name != current->name;
+        const bool identity_changed = network_changed || station_changed || location_changed ||
+                                      channel_changed || source_changed;
+        if (!semantic && !name_changed && !identity_changed) {
+            error_text.clear();
+            return true;
+        }
+
+        // 仅以实际发生变化的字段重建修改，避免把格式差异产生的来源标记写入记录。
+        Trace working = *current;
+        Overrides applied_overrides;
+        if (sampling_changed)
+            applied_overrides.dt_seconds = probe.dt_seconds;
+        if (quantity_changed)
+            applied_overrides.quantity = probe.quantity;
+        if (unit_changed)
+            applied_overrides.unit = probe.unit;
+        const auto override_diags_applied = apply_overrides(working, applied_overrides);
+        if (has_errors(override_diags_applied)) {
+            error_text = diagnostic_text(override_diags_applied);
             return false;
         }
-        const auto applied_metadata = edit_metadata(working, edits);
-        if (has_errors(applied_metadata)) {
-            error_text = diagnostic_text(applied_metadata);
+
+        MetadataEdit applied_edits;
+        if (start_changed_actual)
+            applied_edits.start_utc = new_start;
+        if (relative_changed_actual)
+            applied_edits.relative_start = new_relative;
+        if (identity_changed) {
+            applied_edits.network = edits.network;
+            applied_edits.station = edits.station;
+            applied_edits.location = edits.location;
+            applied_edits.channel = edits.channel;
+            applied_edits.source_id = edits.source_id;
+            applied_edits.clear_location = edits.clear_location;
+        }
+        const auto metadata_diags_applied = edit_metadata(working, applied_edits);
+        if (has_errors(metadata_diags_applied)) {
+            error_text = diagnostic_text(metadata_diags_applied);
             return false;
         }
         if (name_changed) {
@@ -180,16 +214,21 @@ bool ChannelDialogState::apply(App& app) {
             working.name = new_name;
             working.attributes["source.name"] = "user input";
         }
-        for (auto diagnostic : override_diags) {
+
+        // 写时复制：后台任务持有旧 ReadResult 快照，不会看到本次修改。
+        auto updated = std::make_shared<ReadResult>(*ws.record.record);
+        for (auto diagnostic : override_diags_applied) {
             diagnostic.channel = channel + 1;
-            ws.record.record->diagnostics.push_back(std::move(diagnostic));
+            updated->diagnostics.push_back(std::move(diagnostic));
         }
-        for (auto diagnostic : metadata_diags) {
+        for (auto diagnostic : metadata_diags_applied) {
             diagnostic.channel = channel + 1;
-            ws.record.record->diagnostics.push_back(std::move(diagnostic));
+            updated->diagnostics.push_back(std::move(diagnostic));
         }
-        ws.record.record->data.traces[channel] = std::move(working);
+        updated->data.traces[channel] = std::move(working);
+        ws.record.record = std::move(updated);
         ws.mark_channel_edited(channel, semantic);
+        app.on_channel_edited(semantic);
         error_text.clear();
         return true;
     } catch (const std::exception& problem) {

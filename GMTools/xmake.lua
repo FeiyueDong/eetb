@@ -266,6 +266,7 @@ if has_config("build_tests") then
                   "src/gui_imgui/common/axis.cpp",
                   "src/gui_imgui/common/format.cpp",
                   "src/gui_imgui/common/plot_series.cpp",
+                  "src/gui_imgui/common/xy_plot.cpp",
                   "src/gui_imgui/workspace/workspace.cpp")
         set_rundir("$(projectdir)")
     target_end()

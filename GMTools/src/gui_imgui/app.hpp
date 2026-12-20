@@ -10,9 +10,12 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -21,7 +24,15 @@ struct GLFWwindow;
 
 namespace gmtools::imgui {
 
-enum class TaskKind { None, OpenFile, Preview, Export };
+enum class TaskKind { None, OpenFile, Preview, Export, Process, Analysis };
+
+enum class AnalysisTaskType { Spectrum, ResponseSpectrum, GroundMotion };
+
+struct AnalysisRequest {
+    AnalysisTaskType type{AnalysisTaskType::Spectrum};
+    std::size_t channel{0};
+    AnalysisSource source{AnalysisSource::Original};
+};
 
 struct App {
     App() = default;
@@ -35,9 +46,33 @@ struct App {
 
     // --- 后台任务（主线程只在此轮询完成并交付结果）---
     bool busy() const { return task_kind != TaskKind::None; }
-    bool start_task(TaskKind kind, std::string label, std::function<void()> work,
-                    std::function<void()> complete);
+    bool start_task(TaskKind kind, std::string label,
+                    std::function<void(std::stop_token)> work,
+                    std::function<void()> complete,
+                    std::optional<AnalysisRequest> analysis = std::nullopt,
+                    bool automatic_processing = false);
+    void request_cancel_task();
     void poll_tasks();
+    void service_tasks();
+
+    // --- 处理配方调度 ---
+    void on_recipe_changed();
+    void on_channel_edited(bool semantic);
+    void on_processing_selection_changed();
+    void on_auto_update_toggled(bool enabled);
+    void schedule_auto_processing(double delay_seconds = 0.28);
+    void request_manual_processing();
+    void clear_pending_background_work();
+    std::vector<std::size_t> missing_checked_channels() const;
+    bool start_processing_task(std::vector<std::size_t> channels, bool automatic);
+
+    // --- 分析按需/手动任务 ---
+    void ensure_analysis(AnalysisTaskType type, std::size_t channel, AnalysisSource source);
+    void force_analysis(AnalysisTaskType type, std::size_t channel, AnalysisSource source);
+    void cancel_active_analysis(AnalysisTaskType type);
+    void queue_analysis(const AnalysisRequest& request);
+    bool start_analysis_task(const AnalysisRequest& request);
+    bool analysis_request_pending(const AnalysisRequest& request) const;
 
     // --- 界面操作 ---
     void set_status(std::string message);
@@ -87,6 +122,8 @@ struct App {
     float sidebar_width{310.0f};
     bool style_dirty{false};
     std::string status_message;
+    int selected_recipe_step{-1};
+    int add_recipe_operation{0};
 
     // --- 应用状态 ---
     AppSettings settings;
@@ -110,6 +147,15 @@ struct App {
     std::string task_error;
     std::function<void()> pending_complete;
     std::uint64_t task_generation{0};
+    std::optional<AnalysisRequest> active_analysis;
+    bool processing_task_automatic{false};
+    std::atomic<bool> task_stop_requested{false};
+
+    bool auto_processing_pending{false};
+    double auto_processing_deadline{0.0};
+    bool manual_processing_pending{false};
+    std::deque<AnalysisRequest> pending_analysis;
+    std::uint64_t analysis_token{0};
 
     bool shutdown_done{false};
 };

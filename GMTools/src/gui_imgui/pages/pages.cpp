@@ -41,28 +41,6 @@ void draw_empty_state(App& app) {
     ImGui::PopTextWrapPos();
 }
 
-void draw_disabled_feature_page(App& app, const char* title, const char* future, const char* description) {
-    auto& ws = app.workspace;
-    const auto* trace = ws.viewed_trace();
-    if (trace) {
-        ImGui::TextColored(accent_color(), "%s", title);
-        ImGui::SameLine();
-        muted_text("当前通道：" + trace_title(*trace, ws.selection.view_channel + 1));
-    } else {
-        ImGui::TextColored(accent_color(), "%s", title);
-    }
-    ImGui::Separator();
-    const float height = ImGui::GetContentRegionAvail().y;
-    ImGui::Dummy(ImVec2(0.0f, std::max(16.0f, height * 0.16f)));
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(680.0f, ImGui::GetContentRegionAvail().x - 20.0f));
-    ImGui::TextDisabled("%s", future);
-    ImGui::Spacing();
-    muted_text(description);
-    muted_text("本阶段只保留统一页面框架与当前查看通道上下文，不显示模拟曲线、假参数或未兑现的计算入口。");
-    muted_text("现有核心算法与命令行功能保持不变，待后续阶段接入。");
-    ImGui::PopTextWrapPos();
-}
-
 } // namespace
 
 void draw_pages(App& app) {
@@ -84,9 +62,7 @@ void draw_pages(App& app) {
         if (!has_record)
             draw_empty_state(app);
         else
-            draw_disabled_feature_page(
-                app, "频谱分析", "频谱分析将在 G04 阶段接入",
-                "计划承接 FFT 模值谱、单边幅值谱、FAS 与 Welch PSD，并支持原始/处理后对比。");
+            draw_spectrum_page(app);
         ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("反应谱分析###page_response")) {
@@ -94,9 +70,7 @@ void draw_pages(App& app) {
         if (!has_record)
             draw_empty_state(app);
         else
-            draw_disabled_feature_page(
-                app, "反应谱分析", "反应谱分析将在 G04 阶段接入",
-                "计划承接弹性反应谱 Sd、Sv、Sa、PSV、PSA，以及阻尼比、周期范围等既有参数。");
+            draw_response_spectrum_page(app);
         ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("地震动参数###page_parameters")) {
@@ -104,9 +78,7 @@ void draw_pages(App& app) {
         if (!has_record)
             draw_empty_state(app);
         else
-            draw_disabled_feature_page(
-                app, "地震动参数", "地震动参数将在 G04 阶段接入",
-                "计划按时域统计、峰值、能量、持时等分组展示已有指标，并支持原始/处理后对比。");
+            draw_ground_motion_page(app);
         ImGui::EndTabItem();
     }
     ImGui::EndTabBar();

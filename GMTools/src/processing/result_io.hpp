@@ -4,13 +4,7 @@
 
 namespace gmtools::detail {
 
-struct ProcessingExportOptions {
-    std::optional<ExportOptions> waveform;
-    std::optional<std::filesystem::path> recipe_path;
-    std::optional<std::filesystem::path> report_path;
-    bool overwrite{};
-    bool history_sidecar{};
-};
+using ProcessingExportOptions = ::gmtools::ProcessingExportOptions;
 
 ExportResult export_processing_result(const FileProcessingResult& result, const ProcessingRecipe& recipe,
                                       const FileData& source_data, const std::filesystem::path& source,

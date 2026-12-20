@@ -1,5 +1,7 @@
 #include "gmtools/analysis.hpp"
 
+#include "core/detail.hpp"
+
 #include <nlohmann/json.hpp>
 
 #include <sstream>
@@ -186,6 +188,13 @@ std::string response_spectrum_csv(const Trace& trace, const ResponseSpectrum& sp
         out << spectrum.period_seconds[i] << ',' << spectrum.sd[i] << ',' << spectrum.sv[i] << ','
             << spectrum.sa[i] << ',' << spectrum.psv[i] << ',' << spectrum.psa[i] << '\n';
     return out.str();
+}
+
+Diagnostics save_analysis_output(const std::filesystem::path& path, std::string_view text,
+                                 bool overwrite, const std::filesystem::path& protected_input) {
+    Diagnostics diagnostics;
+    detail::save_text_file(path, text, overwrite, protected_input, diagnostics);
+    return diagnostics;
 }
 
 }  // namespace gmtools

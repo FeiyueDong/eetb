@@ -18,6 +18,10 @@ std::string exact_number(double value);
 std::optional<double> parse_finite_number(std::string_view text, std::string_view field);
 std::optional<std::size_t> parse_positive_index(std::string_view text, std::string_view field);
 std::optional<std::vector<std::size_t>> parse_column_list(std::string_view text);
+// 比较两个可选数值的实际解释是否等价（含缺失值）；用于避免仅格式不同的
+// 输入错误触发数据版本变化。
+bool equivalent_optional_number(const std::optional<double>& left,
+                                const std::optional<double>& right);
 
 bool compatible_quantity_unit(Quantity quantity, Unit unit);
 std::string quantity_text(Quantity quantity);

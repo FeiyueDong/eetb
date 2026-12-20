@@ -11,11 +11,14 @@ namespace gmtools::imgui {
 
 class App;
 
+enum class ExportSource { Original, Processed };
+
 // 波形导出弹窗草稿。通道选择与主界面处理勾选相互独立，关闭/取消不改变
 // 主界面选择；默认来源为原始数据。
 struct ExportDialogState {
     bool open{false};
     bool busy{false};
+    ExportSource source{ExportSource::Original};
     std::vector<bool> channels;
     std::vector<std::size_t> planned_channels;
 
@@ -31,6 +34,8 @@ struct ExportDialogState {
 
     std::string output_directory;
     bool overwrite{false};
+    bool history_sidecar{true};
+    bool execution_report{false};
 
     bool has_result{false};
     ExportResult result;

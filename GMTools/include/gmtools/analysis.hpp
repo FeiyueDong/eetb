@@ -147,4 +147,11 @@ std::string intensity_json(const Trace& trace, const IntensityMeasures& measures
 std::string spectrum_csv(const Trace& trace, const Spectrum& spectrum);
 std::string response_spectrum_csv(const Trace& trace, const ResponseSpectrum& spectrum);
 
+// Writes serialized analysis text through the core's staging and source
+// protection rules. Existing target files require overwrite=true; the source
+// input path is never replaced.
+Diagnostics save_analysis_output(const std::filesystem::path& path, std::string_view text,
+                                 bool overwrite = false,
+                                 const std::filesystem::path& protected_input = {});
+
 }  // namespace gmtools

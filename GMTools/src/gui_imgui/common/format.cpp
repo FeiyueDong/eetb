@@ -68,6 +68,18 @@ std::optional<std::vector<std::size_t>> parse_column_list(std::string_view text)
     return *list;
 }
 
+bool equivalent_optional_number(const std::optional<double>& left,
+                                const std::optional<double>& right) {
+    if (left.has_value() != right.has_value())
+        return false;
+    if (!left)
+        return true;
+    if (!std::isfinite(*left) || !std::isfinite(*right))
+        return *left == *right;
+    return std::abs(*left - *right) <=
+           1e-12 * std::max({1.0, std::abs(*left), std::abs(*right)});
+}
+
 bool compatible_quantity_unit(Quantity quantity, Unit unit) {
     if (quantity == Quantity::Unknown || unit == Unit::Unknown)
         return false;

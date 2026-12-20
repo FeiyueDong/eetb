@@ -304,7 +304,7 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
 
     const bool started = app.start_task(
         TaskKind::Preview, confirm ? "正在解析并准备导入…" : "正在解析导入参数…",
-        [bytes_input, used, confirm, outcome] {
+        [bytes_input, used, confirm, outcome](std::stop_token) {
             outcome->result = std::make_shared<ReadResult>(read(bytes_input->bytes, used));
             if (!confirm && is_generic_text(outcome->result->data.source_format)) {
                 ReadOptions active = used;
