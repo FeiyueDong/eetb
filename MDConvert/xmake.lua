@@ -55,6 +55,10 @@ if has_config("build_gui") then
                          "gdk_pixbuf-2.0", "GL", "dl", "pthread")
         elseif is_plat("windows") then
             add_syslinks("opengl32", "ole32", "uuid", "shell32", "user32", "gdi32", "imm32")
+            -- GUI 子系统：直接启动时不创建控制台窗口。入口仍使用本项目的 main()，
+            -- 因此显式采用 CRT 的 mainCRTStartup，而不是默认的 WinMainCRTStartup。
+            set_values("windows.subsystem", "windows")
+            add_ldflags("/ENTRY:mainCRTStartup", {force = true})
         elseif is_plat("macosx") then
             add_frameworks("Cocoa", "IOKit", "AppKit", "UniformTypeIdentifiers")
         end

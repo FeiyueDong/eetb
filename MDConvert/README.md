@@ -53,6 +53,8 @@ MDConvert/
 - Linux：X11、OpenGL 和 GTK3 开发库（用于原生文件对话框），以及 `pkg-config`、CMake（xmake 构建依赖包时使用）
 - Windows：MSVC（运行库统一为 `MD`/`MDd`）
 
+Windows 下 GUI 目标 `mdconvert` 使用 Windows 子系统（`/SUBSYSTEM:WINDOWS`，入口为 CRT 的 `mainCRTStartup`），直接双击或从终端启动都不会额外创建控制台窗口；`mdconvert_tests` 和 `mdconvert_ui_smoke` 仍保留控制台子系统以便查看输出。
+
 常用命令（在 `MDConvert/` 目录执行）：
 
 ```bash
