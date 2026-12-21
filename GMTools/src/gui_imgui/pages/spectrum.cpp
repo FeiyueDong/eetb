@@ -1,7 +1,10 @@
 #include "pages/pages.hpp"
 
 #include "app.hpp"
+#include "common/chart_capture_ui.hpp"
+#include "common/chart_keys.hpp"
 #include "common/format.hpp"
+#include "common/localization.hpp"
 #include "common/theme.hpp"
 #include "common/ui_helpers.hpp"
 #include "pages/analysis_common.hpp"
@@ -10,11 +13,25 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdint>
+#include <initializer_list>
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace gmtools::imgui {
 namespace {
+
+std::string combo_items(std::initializer_list<const char*> items) {
+    std::string text;
+    for (const char* item : items) {
+        text += item;
+        text += '\0';
+    }
+    return text;
+}
 
 std::string spectrum_options_signature(const SpectrumOptions& options) {
     std::string text;
@@ -31,22 +48,22 @@ std::string spectrum_options_signature(const SpectrumOptions& options) {
 
 std::string spectrum_label(SpectrumKind kind) {
     switch (kind) {
-    case SpectrumKind::Fft: return "FFT 模值谱";
-    case SpectrumKind::Amplitude: return "单边幅值谱";
-    case SpectrumKind::Fas: return "Fourier 幅值谱 (FAS)";
-    case SpectrumKind::Psd: return "Welch 功率谱密度 (PSD)";
+    case SpectrumKind::Fft: return tr("FFT 模值谱");
+    case SpectrumKind::Amplitude: return tr("单边幅值谱");
+    case SpectrumKind::Fas: return tr("Fourier 幅值谱 (FAS)");
+    case SpectrumKind::Psd: return tr("Welch 功率谱密度 (PSD)");
     }
-    return "频谱";
+    return tr("频谱");
 }
 
 const char* window_name(WindowType window) {
     switch (window) {
-    case WindowType::Rectangular: return "矩形窗 (Rectangular)";
-    case WindowType::Hann: return "Hann 窗";
-    case WindowType::Hamming: return "Hamming 窗";
-    case WindowType::Blackman: return "Blackman 窗";
+    case WindowType::Rectangular: return tr("矩形窗 (Rectangular)");
+    case WindowType::Hann: return tr("Hann 窗");
+    case WindowType::Hamming: return tr("Hamming 窗");
+    case WindowType::Blackman: return tr("Blackman 窗");
     }
-    return "矩形窗";
+    return tr("矩形窗");
 }
 
 void invalidate_spectrum(App& app) {
@@ -87,21 +104,25 @@ void draw_spectrum_page(App& app) {
     auto& options = state.spectrum_options;
     bool options_changed = false;
 
-    ImGui::TextColored(accent_color(), "频谱分析");
+    ImGui::TextColored(accent_color(), "%s", tr("频谱分析"));
     ImGui::SameLine();
-    muted_text("当前通道：" + trace_title(*original, channel + 1) + " · " +
+    muted_text(tr("当前通道：") + trace_title(*original, channel + 1) + " · " +
                (object == AnalysisObject::Original
-                    ? "原始数据"
-                    : (object == AnalysisObject::Processed ? "处理后数据" : "原始/处理后对比")));
+                    ? tr("原始数据")
+                    : (object == AnalysisObject::Processed ? tr("处理后数据")
+                                                          : tr("原始/处理后对比"))));
     ImGui::Separator();
 
     int kind_index = static_cast<int>(options.kind);
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("谱类型");
+    ImGui::TextUnformatted(tr("谱类型"));
     ImGui::SameLine(110.0f);
     ImGui::SetNextItemWidth(240.0f);
+    const std::string kind_items = combo_items(
+        {tr("FFT 模值谱"), tr("单边幅值谱"), tr("Fourier 幅值谱 (FAS)"),
+         tr("Welch 功率谱密度 (PSD)")});
     if (ImGui::Combo("##spectrum_kind", &kind_index,
-                     "FFT 模值谱\0单边幅值谱\0Fourier 幅值谱 (FAS)\0Welch 功率谱密度 (PSD)\0")) {
+                     kind_items.c_str())) {
         options.kind = static_cast<SpectrumKind>(kind_index);
         const bool psd = options.kind == SpectrumKind::Psd;
         // 沿用旧 GUI 切换谱型时的可见默认；不改核心算法或归一化定义。
@@ -111,14 +132,14 @@ void draw_spectrum_page(App& app) {
         options_changed = true;
     }
     ImGui::SameLine();
-    if (ImGui::Button("重新计算频谱")) {
+    if (ImGui::Button(tr("重新计算频谱"))) {
         for (const auto source : requested_sources(object)) {
             if (analysis_source_available(ws, channel, source))
                 app.force_analysis(AnalysisTaskType::Spectrum, channel, source);
         }
     }
-    tooltip_if_hovered("重新计算当前模式涉及的可用来源；已在排队的请求不会重复加入。");
-    ImGui::TextUnformatted("窗函数");
+    tooltip_if_hovered(tr("重新计算当前模式涉及的可用来源；已在排队的请求不会重复加入。"));
+    ImGui::TextUnformatted(tr("窗函数"));
     ImGui::SameLine(110.0f);
     ImGui::SetNextItemWidth(210.0f);
     if (ImGui::BeginCombo("##spectrum_window", window_name(options.window))) {
@@ -138,16 +159,17 @@ void draw_spectrum_page(App& app) {
     }
     ImGui::SameLine();
     bool remove_mean = options.remove_mean.value_or(false);
-    if (ImGui::Checkbox("去除均值（逐段）##spectrum_remove_mean", &remove_mean)) {
+    if (ImGui::Checkbox((std::string{tr("去除均值（逐段）")} + "##spectrum_remove_mean").c_str(),
+                        &remove_mean)) {
         options.remove_mean = remove_mean;
         options_changed = true;
     }
-    tooltip_if_hovered("核心仅支持逐记录/逐 Welch 段去除均值；没有线性去趋势参数。PSD 默认启用。");
+    tooltip_if_hovered(tr("核心仅支持逐记录/逐 Welch 段去除均值；没有线性去趋势参数。PSD 默认启用。"));
 
     if (options.kind == SpectrumKind::Psd) {
         int segment = static_cast<int>(std::min<std::size_t>(
             options.segment_length, static_cast<std::size_t>(INT32_MAX)));
-        ImGui::TextUnformatted("Welch 段长");
+        ImGui::TextUnformatted(tr("Welch 段长"));
         ImGui::SameLine(110.0f);
         ImGui::SetNextItemWidth(120.0f);
         if (ImGui::InputInt("##spectrum_segment", &segment, 256, 1024)) {
@@ -158,22 +180,21 @@ void draw_spectrum_page(App& app) {
             options.segment_length = static_cast<std::size_t>(segment);
             options_changed = true;
         }
-        tooltip_if_hovered("0 = 自动 min(4096, 样本数)；核心要求段长 2..样本数，段数不超过 100000。");
+        tooltip_if_hovered(tr("0 = 自动 min(4096, 样本数)；核心要求段长 2..样本数，段数不超过 100000。"));
         ImGui::SameLine();
         double overlap = options.overlap_fraction;
-        ImGui::TextUnformatted("重叠率");
+        ImGui::TextUnformatted(tr("重叠率"));
         ImGui::SameLine();
         ImGui::SetNextItemWidth(90.0f);
         if (ImGui::InputDouble("##spectrum_overlap", &overlap, 0.05, 0.1, "%.3f")) {
             options.overlap_fraction = std::clamp(overlap, 0.0, 0.95);
             options_changed = true;
         }
-        tooltip_if_hovered("相邻段重叠比例，核心允许 [0,1)；界面限制到 0–0.95。");
-        ImGui::SameLine();
+        tooltip_if_hovered(tr("相邻段重叠比例，核心允许 [0,1)；界面限制到 0–0.95。"));
         int fft_length = static_cast<int>(std::min<std::size_t>(
             options.fft_length, static_cast<std::size_t>(INT32_MAX)));
-        ImGui::TextUnformatted("段 FFT 长度");
-        ImGui::SameLine();
+        ImGui::TextUnformatted(tr("段 FFT 长度"));
+        ImGui::SameLine(110.0f);
         ImGui::SetNextItemWidth(110.0f);
         if (ImGui::InputInt("##spectrum_fft_length", &fft_length, 256, 1024)) {
             if (fft_length < 0)
@@ -181,11 +202,11 @@ void draw_spectrum_page(App& app) {
             options.fft_length = static_cast<std::size_t>(fft_length);
             options_changed = true;
         }
-        tooltip_if_hovered("0 = 与段长相同；不得小于段长，最大 2^24。");
+        tooltip_if_hovered(tr("0 = 与段长相同；不得小于段长，最大 2^24。"));
     } else {
         int nfft = static_cast<int>(std::min<std::size_t>(
             options.nfft.value_or(0), static_cast<std::size_t>(INT32_MAX)));
-        ImGui::TextUnformatted("NFFT / 补零长度");
+        ImGui::TextUnformatted(tr("NFFT / 补零长度"));
         ImGui::SameLine(110.0f);
         ImGui::SetNextItemWidth(130.0f);
         if (ImGui::InputInt("##spectrum_nfft", &nfft, 256, 1024)) {
@@ -196,7 +217,7 @@ void draw_spectrum_page(App& app) {
             }
             options_changed = true;
         }
-        tooltip_if_hovered("0 = 自动使用样本数 N；不得短于完整记录，最大 2^24。仅 PSD 使用段长/重叠/段 FFT。");
+        tooltip_if_hovered(tr("0 = 自动使用样本数 N；不得短于完整记录，最大 2^24。仅 PSD 使用段长/重叠/段 FFT。"));
     }
     if (options_changed) {
         if (options.kind != SpectrumKind::Psd)
@@ -206,33 +227,35 @@ void draw_spectrum_page(App& app) {
 
     bool log_x = state.spectrum_log_x;
     bool log_y = state.spectrum_log_y;
-    ImGui::TextUnformatted("坐标与显示");
+    ImGui::TextUnformatted(tr("坐标与显示"));
     ImGui::SameLine(110.0f);
-    if (ImGui::Checkbox("对数频率轴##spectrum_log_x", &log_x)) {
+    if (ImGui::Checkbox((std::string{tr("对数频率轴")} + "##spectrum_log_x").c_str(), &log_x)) {
         state.spectrum_log_x = log_x;
         reset_xy_domain(state.spectrum_view);
     }
-    tooltip_if_hovered("对数轴只绘制有限且为正的频率点；0 Hz 等非正值仍保留在完整结果与导出中。");
+    tooltip_if_hovered(tr("对数轴只绘制有限且为正的频率点；0 Hz 等非正值仍保留在完整结果与导出中。"));
     ImGui::SameLine();
-    if (ImGui::Checkbox("对数谱值轴##spectrum_log_y", &log_y)) {
+    if (ImGui::Checkbox((std::string{tr("对数谱值轴")} + "##spectrum_log_y").c_str(), &log_y)) {
         state.spectrum_log_y = log_y;
         reset_xy_domain(state.spectrum_view);
     }
-    tooltip_if_hovered("对数轴只绘制有限且为正的谱值点；非正值不被删除、替换或用于连线。");
+    tooltip_if_hovered(tr("对数轴只绘制有限且为正的谱值点；非正值不被删除、替换或用于连线。"));
     ImGui::SameLine();
-    if (ImGui::Button("重置视图")) {
+    if (ImGui::Button(tr("重置视图"))) {
         reset_xy_domain(state.spectrum_view);
     }
-    tooltip_if_hovered("恢复完整频率范围并按当前可见数据重置谱值纵轴。");
+    tooltip_if_hovered(tr("恢复完整频率范围并按当前可见数据重置谱值纵轴。"));
 
     if (object == AnalysisObject::Compare) {
         ImGui::SameLine();
-        if (ImGui::Checkbox("显示原始##spectrum_show_orig", &state.spectrum_show_original)) {
+        if (ImGui::Checkbox((std::string{tr("显示原始")} + "##spectrum_show_orig").c_str(),
+                            &state.spectrum_show_original)) {
             state.spectrum_view.reset_y[0] = true;
             state.spectrum_view.reset_y[1] = true;
         }
         ImGui::SameLine();
-        if (ImGui::Checkbox("显示处理后##spectrum_show_proc", &state.spectrum_show_processed)) {
+        if (ImGui::Checkbox((std::string{tr("显示处理后")} + "##spectrum_show_proc").c_str(),
+                            &state.spectrum_show_processed)) {
             state.spectrum_view.reset_y[0] = true;
             state.spectrum_view.reset_y[1] = true;
         }
@@ -266,21 +289,27 @@ void draw_spectrum_page(App& app) {
         auto& curve = curves[i];
         curve.source = source;
         curve.requested = true;
+        curve.show = object != AnalysisObject::Compare ||
+                     (source == AnalysisSource::Original ? state.spectrum_show_original
+                                                         : state.spectrum_show_processed);
         curve.label = analysis_source_label(source);
-        curve.quantity_tag = "频率";
+        curve.quantity_tag = tr("频率");
+        const auto slot_token = state.spectrum_slot(channel, source).token;
         curve.data_tag = std::string{"spec:"} + std::to_string(static_cast<int>(source)) + ":" +
-                         std::to_string(ws.record.channel_versions[channel]);
+                         std::to_string(ws.record.channel_versions[channel]) + ":t" +
+                         std::to_string(slot_token);
         if (source == AnalysisSource::Processed) {
             curve.data_tag += ":" + std::to_string(ws.processing.recipe_version) + ":" +
                               std::to_string(ws.processed_result_version(channel));
             identity += "p" + std::to_string(ws.processing.recipe_version) + ":" +
                         std::to_string(ws.processed_result_version(channel)) + ";";
         }
+        identity += "t" + std::to_string(slot_token) + ";";
         if (!analysis_source_available(ws, channel, source)) {
             const std::string reason = analysis_source_missing_reason(ws, channel, source);
             if (!missing_text.empty())
                 missing_text += " ";
-            missing_text += std::string{analysis_source_label(source)} + "不可用：" + reason;
+            missing_text += std::string{analysis_source_label(source)} + tr("不可用：") + reason;
             continue;
         }
         const auto status = ws.spectrum_slot_status(channel, source);
@@ -296,7 +325,7 @@ void draw_spectrum_page(App& app) {
                 curve.x = &slot.result.frequency_hz;
                 curve.y = &slot.result.value;
                 curve.unit_text = slot.result.unit_text;
-                curve.y_label = "谱值（" + slot.result.unit_text + "）";
+                curve.y_label = std::string{tr("谱值（")} + slot.result.unit_text + tr("）");
                 curve.compatibility_tag =
                     std::to_string(static_cast<int>(slot.result.quantity)) + "|" +
                     std::to_string(static_cast<int>(slot.result.unit)) + "|" +
@@ -309,13 +338,14 @@ void draw_spectrum_page(App& app) {
         // 失败、不适用或结果不一致：显示诊断并允许用户明确重试。
         const auto& slot = state.spectrum_slot(channel, source);
         const std::string diag = slot.diagnostics.empty()
-                                     ? std::string{"计算未产生可用结果。"}
+                                     ? std::string{tr("计算未产生可用结果。")}
                                      : diagnostic_text(slot.diagnostics);
         ImGui::PushID(static_cast<int>(source));
         ImGui::TextColored(error_color(), "%s：%s", analysis_source_label(source),
-                           status == AnalysisSlotStatus::Failed ? "计算失败/不适用" : "结果不可用");
+                           status == AnalysisSlotStatus::Failed ? tr("计算失败/不适用")
+                                                               : tr("结果不可用"));
         wrapped_text(diag);
-        if (ImGui::SmallButton("重试该来源频谱"))
+        if (ImGui::SmallButton(tr("重试该来源频谱")))
             app.force_analysis(AnalysisTaskType::Spectrum, channel, source);
         ImGui::PopID();
     }
@@ -324,7 +354,8 @@ void draw_spectrum_page(App& app) {
         ImGui::TextColored(warning_color(), "%s", missing_text.c_str());
         if (object == AnalysisObject::Compare)
             ImGui::TextColored(warning_color(),
-                               "对比未完成：缺少一侧有效结果；不会以原始数据代替处理后结果。");
+                               "%s",
+                               tr("对比未完成：缺少一侧有效结果；不会以原始数据代替处理后结果。"));
         ImGui::PopTextWrapPos();
     }
 
@@ -333,10 +364,11 @@ void draw_spectrum_page(App& app) {
         return;
     }
     if (any_pending)
-        muted_text("频谱正在后台计算；等待期间保留已有效的另一侧结果与当前参数。");
+        muted_text(tr("频谱正在后台计算；等待期间保留已有效的另一侧结果与当前参数。"));
 
     // 导出按钮：原始/处理后分别导出，即使对比模式也不合并文件。
     bool any_export = false;
+    std::vector<std::string> peak_lines;
     for (std::size_t i = 0; i < source_count; ++i) {
         const auto source = sources[i];
         if (ws.spectrum_slot_status(channel, source) != AnalysisSlotStatus::Valid)
@@ -350,49 +382,114 @@ void draw_spectrum_page(App& app) {
         } else {
             ImGui::SameLine();
         }
-        const std::string label = std::string{"导出"} + analysis_source_label(source) + "频谱…";
+        char label_buffer[256];
+        std::snprintf(label_buffer, sizeof(label_buffer), tr("导出%s频谱…"),
+                      analysis_source_label(source));
+        const std::string label{label_buffer};
         ImGui::PushID(static_cast<int>(source) + 100);
         if (ImGui::Button(label.c_str())) {
-            const Trace* trace = original;
-            if (source == AnalysisSource::Processed && ws.processing.result_for(channel))
-                trace = &ws.processing.result_for(channel)->trace;
-            if (trace) {
-                const auto text = spectrum_csv(*trace, slot.result);
-                export_analysis_text(app, result_filename(ws, channel, source, "spectrum"),
-                                     "csv", "CSV 文件", "导出频谱分析结果", text);
-            }
+            const auto generation = ws.record.generation;
+            const auto channel_version = ws.record.channel_versions[channel];
+            const auto recipe_version = ws.processing.recipe_version;
+            const auto result_version = ws.processed_result_version(channel);
+            const auto token = slot.token;
+            auto build_snapshot =
+                [&app, channel, source, generation, channel_version, recipe_version,
+                 result_version, token]() -> std::optional<AnalysisExportSnapshot> {
+                auto& work = app.workspace;
+                if (!work.record.valid() || work.record.generation != generation ||
+                    channel >= work.record.channel_count() ||
+                    channel >= work.record.channel_versions.size() ||
+                    work.record.channel_versions[channel] != channel_version)
+                    return std::nullopt;
+                if (work.spectrum_slot_status(channel, source) != AnalysisSlotStatus::Valid)
+                    return std::nullopt;
+                const auto& current = work.analysis.spectrum_slot(channel, source);
+                if (current.token != token || !current.result.available)
+                    return std::nullopt;
+                if (source == AnalysisSource::Processed &&
+                    (!work.processing_result_valid(channel) ||
+                     work.processing.recipe_version != recipe_version ||
+                     work.processed_result_version(channel) != result_version))
+                    return std::nullopt;
+                auto result = std::make_shared<Spectrum>(current.result);
+                AnalysisExportSnapshot snapshot;
+                if (source == AnalysisSource::Original) {
+                    auto record = work.record.record;
+                    if (!record || channel >= record->data.traces.size())
+                        return std::nullopt;
+                    snapshot.serialize = [result, record, channel] {
+                        return spectrum_csv(record->data.traces[channel], *result);
+                    };
+                } else {
+                    const auto* processed = work.processing.result_for(channel);
+                    if (!processed)
+                        return std::nullopt;
+                    auto trace = std::make_shared<Trace>(processed->trace);
+                    snapshot.serialize = [result, trace] {
+                        return spectrum_csv(*trace, *result);
+                    };
+                }
+                return snapshot;
+            };
+            export_analysis_text(app, result_filename(ws, channel, source, "spectrum"), "csv",
+                                 tr("CSV 文件"), tr("导出频谱分析结果"), std::move(build_snapshot));
         }
-        tooltip_if_hovered("使用完整频谱结果导出核心 CSV；显示缩放、降采样、图例/坐标轴切换不影响导出。");
+        tooltip_if_hovered(tr("使用完整频谱结果导出核心 CSV；显示缩放、降采样、图例/坐标轴切换不影响导出。"));
         ImGui::PopID();
-        const std::string peak = "峰值 " + displayed_number(slot.result.peak_value) + " " +
+        const std::string peak = tr("峰值 ") + displayed_number(slot.result.peak_value) + " " +
                                  slot.result.unit_text + " @ " +
                                  displayed_number(slot.result.peak_frequency_hz) + " Hz";
-        if (source_count > 1) {
-            ImGui::SameLine();
-            muted_text(std::string{analysis_source_label(source)} + " " + peak);
-        } else {
-            ImGui::SameLine();
-            muted_text(peak);
+        peak_lines.push_back(source_count > 1
+                                 ? std::string{analysis_source_label(source)} + " " + peak
+                                 : peak);
+    }
+    for (std::size_t i = 0; i < peak_lines.size(); ++i) {
+        ImGui::PushID(static_cast<int>(i) + 700);
+        muted_text(peak_lines[i]);
+        ImGui::PopID();
+    }
+    const bool any_curve_visible = std::ranges::any_of(
+        curves, [](const AnalysisCurveInput& curve) { return curve.result_valid && curve.show; });
+    if (any_valid) {
+        ImGui::Spacing();
+        ImGui::BeginDisabled(!any_curve_visible || app.chart_capture.armed ||
+                             app.pending_png_job.has_value() ||
+                             app.task_kind == TaskKind::PngExport);
+        if (ImGui::Button(tr("导出 PNG 图…"))) {
+            const char* scope = object == AnalysisObject::Original
+                                    ? "original"
+                                    : (object == AnalysisObject::Processed ? "processed" : "compare");
+            app.request_chart_png(spectrum_chart_key(ws, channel, object),
+                                  chart_png_default_name(ws, channel, scope, "spectrum"));
         }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",
+                              any_curve_visible
+                                  ? tr("保存当前频谱图（含实际显示的对比曲线或分图、坐标轴与图例）。")
+                                  : tr("当前没有可显示的频谱曲线（可能均已隐藏）。"));
     }
     if (!any_valid)
         return;
     ImGui::Spacing();
     const float height = std::max(140.0f, ImGui::GetContentRegionAvail().y - 26.0f);
+    app.chart_capture.note_key(spectrum_chart_key(ws, channel, object));
     draw_analysis_xy_plot(app, state.spectrum_view, state.spectrum_log_x, state.spectrum_log_y,
                           identity, height, "##spectrum_plot",
-                          "频率 (Hz)", "Hz", curves);
+                          tr("频率 (Hz)"), "Hz", curves);
     const auto& final_options = state.spectrum_options;
+    const std::string footer_note =
+        final_options.kind == SpectrumKind::Psd
+            ? std::string{tr(" · Welch 分段估计（逐段去均值/置窗）")}
+            : std::string{tr(" · 全记录 FFT（补零长度 ")} +
+                  (final_options.nfft ? std::to_string(*final_options.nfft)
+                                      : std::string{tr("自动")}) +
+                  tr("）");
     truncated_text("##spectrum_footer",
-                   "当前谱类型：" + spectrum_label(final_options.kind) +
-                       (final_options.kind == SpectrumKind::Psd
-                            ? " · Welch 分段估计（逐段去均值/置窗）"
-                            : " · 全记录 FFT（补零长度 " +
-                                  (final_options.nfft ? std::to_string(*final_options.nfft)
-                                                      : std::string{"自动"})) +
-                           "）" +
-                       "；完整结果与导出不依赖显示缩放或图例。",
-                   "当前频谱参数与显示说明");
+                   std::string{tr("当前谱类型：")} + spectrum_label(final_options.kind) +
+                       footer_note + tr("；完整结果与导出不依赖显示缩放或图例。"),
+                   tr("当前频谱参数与显示说明"));
 }
 
 }  // namespace gmtools::imgui

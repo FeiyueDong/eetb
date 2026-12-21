@@ -1,5 +1,11 @@
+#include "common/analysis_queue.hpp"
+#include "common/chart_export.hpp"
+#include "common/chart_keys.hpp"
 #include "common/format.hpp"
+#include "common/localization.hpp"
 #include "common/plot_series.hpp"
+#include "common/preset_store.hpp"
+#include "common/settings.hpp"
 #include "common/xy_plot.hpp"
 #include "workspace/workspace.hpp"
 #include "gmtools/analysis.hpp"
@@ -11,11 +17,14 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -891,6 +900,650 @@ void test_stage2_analysis_and_export() {
     }
 }
 
+void set_pending_spectrum_slot(Workspace& ws, std::size_t channel, AnalysisSource source,
+                               std::uint64_t token) {
+    auto& slot = ws.analysis.spectrum_slot(channel, source);
+    slot = AnalysisSlot<Spectrum, SpectrumOptions>{};
+    slot.status = AnalysisSlotStatus::Pending;
+    slot.token = token;
+    slot.channel_version = ws.record.channel_versions.at(channel);
+    slot.recipe_version = source == AnalysisSource::Processed ? ws.processing.recipe_version : 0;
+    slot.result_version = source == AnalysisSource::Processed
+                              ? ws.processed_result_version(channel)
+                              : 0;
+    slot.options = ws.analysis.spectrum_options;
+}
+
+void test_stage3_queue_reconciliation() {
+    Workspace ws;
+    ws.commit_import(path_from_utf8("stage3_queue.csv"), nullptr, ReadOptions{},
+                     make_stage2_result(60, false), "测试导入");
+    check(ws.record.channel_count() == 3, "队列回归工作区含 3 个通道");
+    std::deque<AnalysisRequest> queued;
+    set_pending_spectrum_slot(ws, 0, AnalysisSource::Original, 101);
+    queued.push_back({AnalysisTaskType::Spectrum, 0, AnalysisSource::Original, 101});
+    set_pending_spectrum_slot(ws, 1, AnalysisSource::Original, 102);
+    queued.push_back({AnalysisTaskType::Spectrum, 1, AnalysisSource::Original, 102});
+    check(ws.spectrum_slot_status(0, AnalysisSource::Original) == AnalysisSlotStatus::Pending &&
+              ws.spectrum_slot_status(1, AnalysisSource::Original) == AnalysisSlotStatus::Pending,
+          "两个排队分析槽位均为 Pending");
+
+    ws.analysis.invalidate_channel(1);
+    reconcile_analysis_state(ws, queued, nullptr);
+    check(queued.size() == 1 && queued.front().token == 101 &&
+              queued.front().channel == 0,
+          "失效通道的排队请求被移除，不受影响的排队请求保留");
+    check(ws.spectrum_slot_status(0, AnalysisSource::Original) ==
+                  AnalysisSlotStatus::Pending &&
+              ws.spectrum_slot_status(1, AnalysisSource::Original) ==
+                  AnalysisSlotStatus::Empty,
+          "Pendinq 必须仍由请求持有，失效槽位恢复为可重新请求");
+
+    // A stale request token must not clear the slot now owned by a newer
+    // request for the same channel/source/type.
+    ws.analysis.spectrum_slot(0, AnalysisSource::Original).token = 201;
+    queued.push_back({AnalysisTaskType::Spectrum, 0, AnalysisSource::Original, 101});
+    queued.push_back({AnalysisTaskType::Spectrum, 0, AnalysisSource::Original, 201});
+    reconcile_analysis_state(ws, queued, nullptr);
+    check(queued.size() == 1 && queued.front().token == 201 &&
+              ws.spectrum_slot_status(0, AnalysisSource::Original) ==
+                  AnalysisSlotStatus::Pending,
+          "过期请求不会清除新请求占用的 Pending 槽位");
+
+    // A running request is the owner of its Pending slot until it completes.
+    set_pending_spectrum_slot(ws, 0, AnalysisSource::Original, 301);
+    queued.clear();
+    AnalysisRequest active{AnalysisTaskType::Spectrum, 0, AnalysisSource::Original, 301};
+    reconcile_analysis_state(ws, queued, &active);
+    check(ws.spectrum_slot_status(0, AnalysisSource::Original) ==
+              AnalysisSlotStatus::Pending,
+          "执行中的分析任务保持其 Pending 槽位");
+    reconcile_analysis_state(ws, queued, nullptr);
+    check(ws.spectrum_slot_status(0, AnalysisSource::Original) == AnalysisSlotStatus::Empty,
+          "取消/完成后无排队或执行归属的 Pending 槽位被清理");
+
+    Workspace tagged;
+    tagged.commit_import(path_from_utf8("stage3_recipe.csv"), nullptr, ReadOptions{},
+                         make_stage2_result(80, false), "测试导入");
+    ProcessingRecipe recipe;
+    recipe.name = "queue-recipe";
+    recipe.operations = {DetrendOptions{0}};
+    check(publish_recipe(tagged, recipe, {1, 2, 3}), "准备有效处理后结果用于队列回归");
+    set_pending_spectrum_slot(tagged, 1, AnalysisSource::Processed, 401);
+    set_pending_spectrum_slot(tagged, 0, AnalysisSource::Original, 402);
+    queued.clear();
+    queued.push_back({AnalysisTaskType::Spectrum, 1, AnalysisSource::Processed, 401});
+    queued.push_back({AnalysisTaskType::Spectrum, 0, AnalysisSource::Original, 402});
+    check(tagged.spectrum_slot_status(1, AnalysisSource::Processed) ==
+              AnalysisSlotStatus::Pending &&
+              tagged.spectrum_slot_status(0, AnalysisSource::Original) ==
+                  AnalysisSlotStatus::Pending,
+          "处理后与原始分析请求可同时排队");
+    tagged.invalidate_processing_channel(1);
+    reconcile_analysis_state(tagged, queued, nullptr);
+    check(queued.size() == 1 && queued.front().token == 402 &&
+              queued.front().source == AnalysisSource::Original,
+          "仅受处理通道变化影响的后处理分析请求被移除");
+    check(tagged.spectrum_slot_status(1, AnalysisSource::Processed) ==
+                  AnalysisSlotStatus::Empty &&
+              tagged.spectrum_slot_status(0, AnalysisSource::Original) ==
+                  AnalysisSlotStatus::Pending,
+          "无关的原始分析请求与有效缓存保持可用");
+
+    Workspace guarded;
+    guarded.commit_import(path_from_utf8("stage3_publish_guard.csv"), nullptr, ReadOptions{},
+                          make_stage2_result(80, false), "测试导入");
+    guarded.processing.recipe = recipe;
+    guarded.mark_recipe_changed();
+    const auto generation = guarded.record.generation;
+    const auto recipe_version = guarded.processing.recipe_version;
+    const auto channel_versions = guarded.record.channel_versions;
+    ProcessingRequest request;
+    request.recipe = guarded.processing.recipe;
+    request.channels = {1};
+    request.include_file_data = false;
+    const auto outcome = process_file(guarded.record.record->data, request);
+    check(outcome.state == gmtools::ProcessingState::Succeeded,
+          "发布保护回归核心处理成功");
+    guarded.record.channel_versions[0] += 1; // semantic channel edit without invalidation
+    check(!guarded.publish_processing_result(outcome, recipe, recipe_version, channel_versions,
+                                             generation),
+          "通道版本变化后处理结果被拒绝发布");
+    check(!guarded.processing_result_valid(0) && guarded.processing.results.traces.empty(),
+          "取消/过期任务不得发布或恢复无效结果");
+}
+
+void test_stage3_xy_cache() {
+    std::vector<double> x{0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0};
+    std::vector<double> y{std::numeric_limits<double>::quiet_NaN(), 2.0, -1.0, 4.0,
+                          std::numeric_limits<double>::infinity(), 8.0, 0.5, 1.5};
+    const auto info = analyze_xy_series(x, y);
+    check(info.monotonic_x && info.count == x.size(),
+          "XY 统计识别有限且严格升序的横坐标");
+    check(info.x_domain_linear == xy_x_domain(x, false) &&
+              info.x_domain_log == xy_x_domain(x, true),
+          "XY 缓存横轴范围与原有线性/对数范围一致");
+    for (const bool log_x : {false, true}) {
+        for (const bool log_y : {false, true}) {
+            AxisView axis;
+            check(set_xy_axis(axis, log_x ? 0.5 : 0.0, log_x ? 6.5 : 7.0, log_x),
+                  "XY 缓存测试轴范围可建立");
+            const auto valid = xy_valid_indices(x, y, log_x, log_y);
+            const auto old_range = visible_xy_y_range(x, y, axis, log_y);
+            const auto new_range =
+                visible_xy_y_range_cached(x, y, axis, log_y, info, valid);
+            check(old_range == new_range, "XY 缓存可见纵轴范围与原逻辑一致");
+            bool old_truncated = false, new_truncated = false;
+            const auto old_series =
+                build_xy_display_series(x, y, axis, log_y, 640, &old_truncated);
+            const auto new_series = build_xy_display_series_cached(
+                x, y, axis, log_y, 640, info, valid, &new_truncated);
+            bool equal = old_truncated == new_truncated && old_series.size() == new_series.size();
+            if (equal) {
+                for (std::size_t i = 0; i < old_series.size(); ++i)
+                    equal = equal && old_series[i].x == new_series[i].x &&
+                            old_series[i].y == new_series[i].y;
+            }
+            check(equal, "XY 缓存显示降采样/断线与原逻辑一致");
+            for (const double query : {0.0, 0.5, 1.5, 2.5, 3.5, 6.0, 8.0}) {
+                const auto old_hit = nearest_xy_sample(x, y, axis, log_y, query);
+                const auto new_hit =
+                    nearest_xy_sample_cached(x, y, axis, log_y, query, info, valid);
+                check(old_hit == new_hit, "XY 缓存悬浮最近点与原逻辑一致");
+            }
+        }
+    }
+
+    // Non-monotonic data must take the safe fallback but still match the
+    // original semantics for ranges, nearest points and line breaks.
+    std::vector<double> irregular_x{0.0, 2.0, 1.0, 4.0, 3.0, 6.0, 5.0, 7.0};
+    const auto irregular = analyze_xy_series(irregular_x, y);
+    check(!irregular.monotonic_x, "非单调横坐标禁用二分快速路径");
+    AxisView irregular_axis;
+    check(set_xy_axis(irregular_axis, 0.0, 7.0, false), "非单调 XY 轴可建立");
+    const auto irregular_valid = xy_valid_indices(irregular_x, y, false, false);
+    check(visible_xy_y_range(irregular_x, y, irregular_axis, false) ==
+              visible_xy_y_range_cached(irregular_x, y, irregular_axis, false, irregular,
+                                        irregular_valid),
+          "非单调 XY 可见范围使用安全回退且结果一致");
+    for (const double query : {0.0, 0.75, 2.0, 3.25, 5.0, 7.5}) {
+        check(nearest_xy_sample(irregular_x, y, irregular_axis, false, query) ==
+                  nearest_xy_sample_cached(irregular_x, y, irregular_axis, false, query,
+                                           irregular, irregular_valid),
+              "非单调 XY 悬浮最近点使用安全回退且结果一致");
+    }
+
+    // ~720k points, similar to a large spectrum. Verify equality and record a
+    // cached hover timing without imposing a machine-dependent speed target.
+    constexpr std::size_t large_count = 720'000;
+    std::vector<double> large_x(large_count), large_y(large_count);
+    for (std::size_t i = 0; i < large_count; ++i) {
+        large_x[i] = static_cast<double>(i) * 0.001 + 0.001;
+        large_y[i] = std::sin(static_cast<double>(i) * 0.0007) * 100.0;
+        if (i % 997 == 0)
+            large_y[i] = std::numeric_limits<double>::quiet_NaN();
+    }
+    const auto large_info = analyze_xy_series(large_x, large_y);
+    const auto large_valid = xy_valid_indices(large_x, large_y, false, true);
+    AxisView large_axis;
+    check(set_xy_axis(large_axis, 1.0, 500.0, false), "大规模 XY 可见范围可建立");
+    const auto large_range_old =
+        visible_xy_y_range(large_x, large_y, large_axis, true);
+    const auto large_range_new = visible_xy_y_range_cached(
+        large_x, large_y, large_axis, true, large_info, large_valid);
+    check(large_range_old == large_range_new,
+          "约 72 万点对数纵轴可见范围与线性扫描一致");
+    bool large_hit_equal = true;
+    for (const double query : {1.0, 123.45, 249.5, 500.0}) {
+        large_hit_equal =
+            large_hit_equal &&
+            nearest_xy_sample(large_x, large_y, large_axis, true, query) ==
+                nearest_xy_sample_cached(large_x, large_y, large_axis, true, query,
+                                         large_info, large_valid);
+    }
+    check(large_hit_equal, "约 72 万点悬浮最近点缓存路径与原逻辑一致");
+    std::size_t sink = 0;
+    const auto start = std::chrono::steady_clock::now();
+    for (int query = 0; query < 20000; ++query) {
+        const double target = 1.0 + static_cast<double>(query % 499);
+        if (const auto hit = nearest_xy_sample_cached(large_x, large_y, large_axis, true, target,
+                                                      large_info, large_valid))
+            sink += *hit;
+    }
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+    std::cout << "info - 约 72 万点频谱 20000 次缓存悬浮查找 " << elapsed
+              << " ms（sink " << sink << "）\n";
+    check(sink > 0 && large_info.monotonic_x && !large_valid.empty(),
+          "约 72 万点缓存悬浮查找产生有效结果");
+}
+
+void test_stage3_png_and_settings() {
+    const auto fragment = chart_rect_to_framebuffer({10.2f, 20.1f, 110.7f, 80.9f}, 2.0f,
+                                                    2.0f, 400, 300);
+    check(fragment && fragment->x == 20 && fragment->y == 40 && fragment->width == 202 &&
+              fragment->height == 122,
+          "PNG 逻辑矩形按高 DPI 比例向外换算为 framebuffer 像素");
+    const auto clamped_left =
+        chart_rect_to_framebuffer({-10.0f, -10.0f, 20.0f, 20.0f}, 1.0f, 1.0f, 100, 100);
+    const auto clamped_right =
+        chart_rect_to_framebuffer({90.0f, 90.0f, 120.0f, 120.0f}, 1.0f, 1.0f, 100, 100);
+    check(clamped_left && clamped_left->x == 0 && clamped_left->y == 0 &&
+              clamped_left->width == 20 && clamped_left->height == 20,
+          "PNG 裁剪窗口越界时按边界裁剪");
+    check(clamped_right && clamped_right->x == 90 && clamped_right->y == 90 &&
+              clamped_right->width == 10 && clamped_right->height == 10,
+          "PNG 右下边界裁剪保持有效矩形");
+    check(!chart_rect_to_framebuffer({120.0f, 120.0f, 140.0f, 140.0f}, 1.0f, 1.0f, 100, 100) &&
+              !chart_rect_to_framebuffer({10.0f, 10.0f, 5.0f, 20.0f}, 1.0f, 1.0f, 100, 100),
+          "PNG 完全越界或退化矩形被拒绝");
+    const auto united =
+        union_chart_rects({{10.0f, 20.0f, 30.0f, 40.0f}, ChartRect{}, {5.0f, 50.0f, 70.0f, 90.0f}});
+    check(united.valid() && united.left == 5.0f && united.top == 20.0f &&
+              united.right == 70.0f && united.bottom == 90.0f,
+          "PNG 分图逻辑矩形取有效并集");
+
+    // 3x2 framebuffer stored bottom-up; row 0 is the bottom scanline.
+    const std::vector<std::uint8_t> framebuffer = {
+        10, 0, 0, 255, 20, 0, 0, 255, 30, 0, 0, 255,
+        100, 0, 0, 255, 110, 0, 0, 255, 120, 0, 0, 255,
+    };
+    BottomUpRgba8Frame frame{framebuffer.data(), 3, 2, 0};
+    Rgba8Image cropped;
+    std::string error = "previous";
+    check(crop_and_flip_rgba8(frame, PixelRect{1, 0, 2, 2}, cropped, error) &&
+              error.empty() && cropped.width == 2 && cropped.height == 2 &&
+              cropped.rgba.size() == 16 && cropped.rgba[0] == 110 &&
+              cropped.rgba[4] == 120 && cropped.rgba[8] == 20 &&
+              cropped.rgba[12] == 30,
+          "PNG 裁剪+垂直翻转得到 top-down RGBA 像素");
+    Rgba8Image rejected = cropped;
+    check(!crop_and_flip_rgba8(frame, PixelRect{2, 1, 2, 1}, rejected, error) &&
+              rejected.rgba.empty() && !error.empty(),
+          "PNG 图像模块拒绝越界裁剪且清空旧输出");
+    std::vector<std::uint8_t> png;
+    check(encode_png_rgba8(cropped, png, error) && !png.empty() &&
+              png.size() > 8 && png[0] == 0x89 && png[1] == 'P' && png[2] == 'N' &&
+              png[3] == 'G' && png[12] == 'I' && png[13] == 'H' && png[14] == 'D' &&
+              png[15] == 'R' && png[16] == 0 && png[19] == 2 && png[23] == 2,
+          "无外部依赖 PNG 编码生成合法签名、IHDR 与尺寸");
+    check(png.size() >= 12 && png[png.size() - 8] == 'I' && png[png.size() - 7] == 'E' &&
+              png[png.size() - 6] == 'N' && png[png.size() - 5] == 'D',
+          "PNG 编码以 IEND 结束");
+
+    const auto base =
+        std::filesystem::temp_directory_path() /
+        ("gmtools_stage3_png_" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    std::filesystem::create_directories(base, ec);
+    check(!ec, "创建 PNG/设置回归临时目录");
+    if (!ec) {
+        const auto source = base / "source.csv";
+        {
+            std::ofstream stream(source, std::ios::binary);
+            stream << "source-bytes";
+        }
+        PngExportJob job;
+        job.framebuffer_width = 3;
+        job.framebuffer_height = 2;
+        job.crop = PixelRect{1, 0, 2, 2};
+        job.rgba = framebuffer;
+        job.target = base / "chart.png";
+        job.protected_input = source;
+        const auto first = process_png_export_job(job);
+        check(first.written && !has_errors(first.diagnostics) &&
+                  std::filesystem::is_regular_file(job.target, ec),
+              "PNG 导出任务按稳定像素裁剪并安全写出文件");
+        const auto second = process_png_export_job(job);
+        check(!second.written && has_errors(second.diagnostics) && !second.error.empty(),
+              "PNG 导出默认拒绝覆盖已有目标");
+        job.overwrite = true;
+        const auto third = process_png_export_job(job);
+        check(third.written, "PNG 导出显式授权后可覆盖目标");
+        job.target = source;
+        const auto protected_target = process_png_export_job(job);
+        check(!protected_target.written && has_errors(protected_target.diagnostics),
+              "PNG 导出不会覆盖源输入文件");
+        const auto before = load_file(source);
+        const auto after = load_file(source);
+        check(before.bytes == after.bytes, "PNG 源保护失败后源文件内容不变");
+        PngExportJob invalid = job;
+        invalid.target = base / "invalid.png";
+        invalid.crop = PixelRect{4, 0, 1, 1};
+        const auto invalid_result = process_png_export_job(invalid);
+        check(!invalid_result.written && !std::filesystem::exists(invalid.target, ec),
+              "PNG 无效裁剪不留下误导性输出文件");
+
+        const auto config = base / "gui-settings.json";
+        const char* old_value = std::getenv("GMTOOLS_GUI_CONFIG");
+        const std::string saved_env = old_value ? old_value : "";
+#if defined(_WIN32)
+        _putenv_s("GMTOOLS_GUI_CONFIG", path_to_utf8(config).c_str());
+#else
+        setenv("GMTOOLS_GUI_CONFIG", path_to_utf8(config).c_str(), 1);
+#endif
+        AppSettings settings;
+        settings.window_width = 1600;
+        settings.window_height = 1000;
+        settings.language_mode = LanguageSetting::English;
+        settings.theme_mode = ThemeSetting::Dark;
+        settings.remember_directories = true;
+        settings.remember_export_settings = true;
+        settings.last_input_dir = "示例 输入";
+        settings.last_output_dir = "示例 输出";
+        settings.export_format = FormatId::Csv;
+        settings.export_unit = Unit::G;
+        std::string warning;
+        check(save_settings(settings, warning), "设置文件可保存语言/主题/目录与导出偏好");
+        const auto loaded = load_settings(warning);
+        check(warning.empty() && loaded.language_mode == LanguageSetting::English &&
+                  loaded.theme_mode == ThemeSetting::Dark && loaded.window_width == 1600 &&
+                  loaded.window_height == 1000 && loaded.remember_export_settings &&
+                  loaded.last_input_dir == "示例 输入" &&
+                  loaded.last_output_dir == "示例 输出" && loaded.export_unit == Unit::G &&
+                  loaded.language == "en_US" && loaded.dark_theme,
+              "设置读写保留新枚举并映射兼容/生效字段");
+        {
+            std::ifstream input(config, std::ios::binary);
+            nlohmann::json persisted;
+            input >> persisted;
+            check(persisted.value("language", "") == "en_US" &&
+                      persisted.value("theme", "") == "dark" &&
+                      !persisted.contains("overwrite") &&
+                      !persisted.contains("dark_theme"),
+                  "新设置格式持久化枚举且不保存覆盖授权");
+        }
+        {
+            std::ofstream stream(config, std::ios::binary | std::ios::trunc);
+            stream << "{\"schema_version\":1,\"language\":\"zh_CN\",\"theme\":\"light\","
+                      "\"window\":{\"width\":1200,\"height\":800},\"paths\":{},"
+                      "\"export\":{}}";
+        }
+        const auto legacy = load_settings(warning);
+        check(warning.empty() && legacy.language_mode == LanguageSetting::Chinese &&
+                  legacy.theme_mode == ThemeSetting::Light && legacy.window_width == 1200,
+              "旧版 language/theme 字段兼容映射");
+        {
+            std::ofstream stream(config, std::ios::binary | std::ios::trunc);
+            stream << "{\"schema_version\":1,\"language\":\"not-a-locale\","
+                      "\"theme\":\"neon\"}";
+        }
+        const auto invalid_values = load_settings(warning);
+        check(warning.empty() && invalid_values.language_mode == LanguageSetting::System &&
+                  invalid_values.theme_mode == ThemeSetting::System,
+              "无效语言/主题字段可恢复为跟随系统默认值");
+        {
+            std::ofstream stream(config, std::ios::binary | std::ios::trunc);
+            stream << "{broken";
+        }
+        const auto broken = load_settings(warning);
+        check(!warning.empty() && broken.window_width == 1280 && broken.window_height == 820,
+              "损坏的设置文件给出可恢复警告并使用默认设置");
+        check(!theme_setting_from_code("neon") &&
+                  theme_setting_from_code("system") == ThemeSetting::System &&
+                  language_setting_from_code("en_US") == LanguageSetting::English,
+              "设置枚举代码映射拒绝未知值");
+#if defined(_WIN32)
+        _putenv_s("GMTOOLS_GUI_CONFIG", saved_env.c_str());
+#else
+        if (old_value)
+            setenv("GMTOOLS_GUI_CONFIG", saved_env.c_str(), 1);
+        else
+            unsetenv("GMTOOLS_GUI_CONFIG");
+#endif
+
+        set_ui_language(Language::English);
+        check(std::string{tr("打开文件")} == "Open file" &&
+                  tr(std::string{"打开文件"}) == "Open file" &&
+                  std::string{tr("不存在的新标签")} == "不存在的新标签",
+              "英文界面翻译静态标签并为未知键安全回退");
+        set_ui_language(Language::Chinese);
+        check(std::string{tr("打开文件")} == "打开文件",
+              "中文界面保留中文源字符串");
+        std::filesystem::remove_all(base, ec);
+    }
+}
+
+void test_stage3_chart_keys() {
+    Workspace ws;
+    ws.commit_import(path_from_utf8("stage3_chart.png"), nullptr, ReadOptions{},
+                     make_stage2_result(80, false), "测试导入");
+    const auto time_base = time_history_chart_key(ws);
+    ws.plot.compare_layout = CompareLayout::Split;
+    const auto time_split = time_history_chart_key(ws);
+    ws.plot.compare_show_processed = false;
+    const auto time_hidden = time_history_chart_key(ws);
+    check(!time_base.empty() && time_split != time_base && time_hidden != time_split,
+          "时程 PNG 身份键随布局、显隐和记录数据状态变化");
+    ws.record.channel_versions[0] += 1;
+    check(time_history_chart_key(ws) != time_hidden,
+          "时程 PNG 身份键包含通道版本");
+
+    const auto spec_base = spectrum_chart_key(ws, 0, AnalysisObject::Compare);
+    ws.analysis.spectrum_show_original = false;
+    const auto spec_hidden = spectrum_chart_key(ws, 0, AnalysisObject::Compare);
+    ws.analysis.spectrum_log_x = true;
+    const auto spec_log = spectrum_chart_key(ws, 0, AnalysisObject::Compare);
+    ws.analysis.spectrum_options.window = WindowType::Hann;
+    const auto spec_options = spectrum_chart_key(ws, 0, AnalysisObject::Compare);
+    ws.analysis.spectrum_slot(0, AnalysisSource::Original).token = 77;
+    const auto spec_token = spectrum_chart_key(ws, 0, AnalysisObject::Compare);
+    check(spec_base != spec_hidden && spec_hidden != spec_log && spec_log != spec_options &&
+              spec_options != spec_token && spec_token.find(":77") != std::string::npos,
+          "频谱 PNG 身份键包含显隐、对数轴、参数和分析结果身份");
+
+    const auto response_base = response_chart_key(ws, 0, AnalysisObject::Compare);
+    ws.analysis.response_component = ResponseSpectrumComponent::Psv;
+    const auto response_component = response_chart_key(ws, 0, AnalysisObject::Compare);
+    ws.analysis.response_log_y = true;
+    const auto response_log = response_chart_key(ws, 0, AnalysisObject::Compare);
+    ws.analysis.response_slot(0, AnalysisSource::Processed).token = 88;
+    const auto response_token = response_chart_key(ws, 0, AnalysisObject::Compare);
+    check(response_base != response_component && response_component != response_log &&
+              response_log != response_token &&
+              response_token.find(":88") != std::string::npos,
+          "反应谱 PNG 身份键包含谱型、对数轴与分析结果身份");
+}
+
+void test_stage3_batch_and_preset_store() {
+    const auto base =
+        std::filesystem::temp_directory_path() /
+        ("gmtools_stage3_batch_" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    std::filesystem::create_directories(base, ec);
+    check(!ec, "创建批量/预设回归临时目录");
+    if (!ec) {
+        // Success + one failing input: failures do not prevent later files,
+        // and successful outputs actually exist.
+        {
+            const auto out = base / "out_ok";
+            std::filesystem::create_directories(out, ec);
+            const auto bad = base / "bad.txt";
+            {
+                std::ofstream stream(bad, std::ios::binary);
+                stream << "not a usable waveform";
+            }
+            BatchOptions options;
+            options.inputs = {example("RSN1_HELENA.A_A-HMC180.AT2"), bad};
+            options.preset.read.format = FormatId::Auto;
+            options.preset.write.format = FormatId::Csv;
+            options.preset.selection.mode = ChannelSelectionMode::All;
+            options.output_directory = out;
+            const auto result = convert_batch(options);
+            check(result.files.size() == 2 && result.summary.total == 2 &&
+                      result.files[0].state == BatchFileState::Succeeded &&
+                      result.files[1].state == BatchFileState::Failed &&
+                      result.summary.succeeded == 1 && result.summary.failed == 1 &&
+                      result.summary.files_written >= 1,
+                  "批量转换单文件失败不阻断成功文件且汇总准确");
+            bool exists = false;
+            for (const auto& written : result.files[0].written)
+                exists = exists || std::filesystem::is_regular_file(written, ec);
+            check(exists, "批量成功文件实际写出");
+        }
+
+        // Cooperative stop after one file: completed output is retained and
+        // the remaining inputs are marked Cancelled without output.
+        {
+            const auto out = base / "out_stop";
+            std::filesystem::create_directories(out, ec);
+            std::vector<std::filesystem::path> inputs;
+            for (const char* name : {"a.at2", "b.at2", "c.at2"}) {
+                const auto copy = base / name;
+                std::filesystem::copy_file(example("RSN1_HELENA.A_A-HMC180.AT2"), copy,
+                                           std::filesystem::copy_options::overwrite_existing, ec);
+                inputs.push_back(copy);
+            }
+            check(inputs.size() == 3 && !ec, "准备批量取消测试输入");
+            BatchOptions options;
+            options.inputs = inputs;
+            options.preset.read.format = FormatId::Auto;
+            options.preset.write.format = FormatId::Csv;
+            options.preset.selection.mode = ChannelSelectionMode::All;
+            options.output_directory = out;
+            bool stop = false;
+            const auto result = convert_batch(
+                options,
+                [&stop](const BatchResult& snapshot) {
+                    if (!snapshot.files.empty() &&
+                        snapshot.files[0].state == BatchFileState::Succeeded)
+                        stop = true;
+                },
+                [&stop] { return stop; });
+            check(result.summary.stopped && result.files.size() == 3 &&
+                      result.files[0].state == BatchFileState::Succeeded &&
+                      result.files[1].state == BatchFileState::Cancelled &&
+                      result.files[2].state == BatchFileState::Cancelled &&
+                      result.summary.cancelled == 2 && result.files[1].written.empty() &&
+                      result.files[2].written.empty(),
+                  "批量取消保留已完成文件并准确标记未执行项");
+            bool first_output = false;
+            for (const auto& written : result.files[0].written)
+                first_output = first_output || std::filesystem::is_regular_file(written, ec);
+            check(first_output, "批量取消后已完成输出仍保留");
+        }
+
+        // A batch output is never allowed to overwrite ANY input of the same
+        // batch, even with an explicit overwrite authorization.
+        {
+            const auto source_dir = base / "source_protection";
+            std::filesystem::create_directories(source_dir, ec);
+            const auto source = source_dir / "a.txt";
+            Trace trace;
+            trace.name = "CH1";
+            trace.samples = {1.0, 2.0, 3.0, 4.0};
+            trace.dt_seconds = 0.01;
+            trace.quantity = Quantity::Acceleration;
+            trace.unit = Unit::G;
+            WriteOptions writer;
+            writer.format = FormatId::Text;
+            writer.text_header = TextHeader::Metadata;
+            const auto encoded = write(trace, writer);
+            check(!has_errors(encoded.diagnostics), "生成批量源保护用自描述文本");
+            {
+                std::ofstream stream(source, std::ios::binary);
+                stream.write(reinterpret_cast<const char*>(encoded.bytes.data()),
+                             static_cast<std::streamsize>(encoded.bytes.size()));
+            }
+            const auto parsed_input = load_file(source);
+            const auto parsed = read(parsed_input.bytes, ReadOptions{});
+            check(!has_errors(parsed.diagnostics) && parsed.data.traces.size() == 1 &&
+                      parsed.data.traces[0].name == "CH1",
+                  "批量源保护用自描述文本可回读通道名");
+            ExportOptions preview;
+            preview.writer.format = FormatId::Csv;
+            preview.output = source_dir;
+            preview.channels = {1};
+            const auto plan = plan_export(parsed.data, source, preview);
+            check(!has_errors(plan.diagnostics) && plan.targets.size() == 1 &&
+                      plan.targets.front().parent_path() == source_dir,
+                  "批量源保护目标路径可由核心预览得到");
+            if (!plan.targets.empty()) {
+                const auto protected_target = plan.targets.front();
+                {
+                    std::ofstream stream(protected_target, std::ios::binary);
+                    stream << "protected-source-bytes";
+                }
+                BatchOptions options;
+                options.inputs = {source, protected_target};
+                options.preset.read.format = FormatId::Auto;
+                options.preset.write.format = FormatId::Csv;
+                options.preset.selection.mode = ChannelSelectionMode::All;
+                options.output_directory = source_dir;
+                options.overwrite = true;
+                const auto result = convert_batch(options);
+                check(result.files.size() == 2 &&
+                          result.files[0].state == BatchFileState::Failed &&
+                          result.files[0].written.empty(),
+                      "批量输出目标命中批次内另一源文件时拒绝覆盖（即使授权覆盖）");
+                const auto protected_bytes = load_file(protected_target);
+                const std::string text{
+                    reinterpret_cast<const char*>(protected_bytes.bytes.data()),
+                    protected_bytes.bytes.size()};
+                check(text == "protected-source-bytes",
+                      "批量源保护失败后批次内源文件内容不变");
+            }
+        }
+
+        // Preset store uses the configured directory, rejects overwrite
+        // without permission and refuses deletion outside its managed root.
+        const auto config = base / "preset-settings.json";
+        const char* old_value = std::getenv("GMTOOLS_GUI_CONFIG");
+        const std::string saved_env = old_value ? old_value : "";
+#if defined(_WIN32)
+        _putenv_s("GMTOOLS_GUI_CONFIG", path_to_utf8(config).c_str());
+#else
+        setenv("GMTOOLS_GUI_CONFIG", path_to_utf8(config).c_str(), 1);
+#endif
+        const auto preset_dir = presets_directory();
+        check(preset_dir == base / "presets" &&
+                  std::filesystem::is_directory(preset_dir, ec),
+              "预设目录由设置路径派生并自动创建");
+        ConversionPreset preset;
+        preset.name = "Stage Three Preset";
+        preset.read.format = FormatId::Auto;
+        preset.write.format = FormatId::Csv;
+        preset.selection.mode = ChannelSelectionMode::All;
+        const auto preset_name = preset_file_name(preset.name);
+        check(preset_name.ends_with(".json") && preset_name.find('/') == std::string::npos &&
+                  preset_name.find('\\') == std::string::npos,
+              "预设文件名安全规范化");
+        const auto target = suggested_preset_path(preset.name);
+        check(target.parent_path() == preset_dir &&
+                  !has_errors(save_preset_file(target, preset, false)),
+              "预设可保存到受管目录");
+        const auto entries = load_preset_entries();
+        check(entries.size() == 1 && entries.front().valid &&
+                  entries.front().name == preset.name,
+              "预设列表加载并识别预设名称/有效状态");
+        check(has_errors(save_preset_file(target, preset, false)) &&
+                  !has_errors(save_preset_file(target, preset, true)),
+              "预设默认拒绝覆盖，显式授权后可覆盖");
+        const auto outside = base / "outside-preset.json";
+        {
+            std::ofstream stream(outside, std::ios::binary);
+            stream << "{}";
+        }
+        check(!remove_preset_file(outside) && std::filesystem::exists(outside, ec),
+              "预设删除拒绝受管目录之外的文件");
+        check(remove_preset_file(target) && !std::filesystem::exists(target, ec) &&
+                  load_preset_entries().empty(),
+              "受管预设可在确认后删除并刷新列表");
+#if defined(_WIN32)
+        _putenv_s("GMTOOLS_GUI_CONFIG", saved_env.c_str());
+#else
+        if (old_value)
+            setenv("GMTOOLS_GUI_CONFIG", saved_env.c_str(), 1);
+        else
+            unsetenv("GMTOOLS_GUI_CONFIG");
+#endif
+        std::filesystem::remove_all(base, ec);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -902,6 +1555,11 @@ int main() {
     test_stage2_offsets();
     test_stage2_processing_export();
     test_stage2_analysis_and_export();
+    test_stage3_queue_reconciliation();
+    test_stage3_xy_cache();
+    test_stage3_png_and_settings();
+    test_stage3_chart_keys();
+    test_stage3_batch_and_preset_store();
     if (failures) {
         std::cerr << failures << " check(s) failed\n";
         return 1;

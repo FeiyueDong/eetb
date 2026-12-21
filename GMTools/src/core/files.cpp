@@ -538,4 +538,11 @@ ExportPlan plan_export(const FileData& data, const fs::path& input, const Export
     return result;
 }
 
+Diagnostics save_binary_output(const fs::path& path, std::span<const std::byte> bytes,
+                               bool overwrite, const fs::path& protected_input) {
+    Diagnostics diagnostics;
+    detail::save_bytes_file(path, bytes, overwrite, protected_input, diagnostics);
+    return diagnostics;
+}
+
 } // namespace gmtools

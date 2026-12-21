@@ -3,9 +3,21 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace gmtools::imgui {
 namespace {
@@ -20,6 +32,73 @@ std::string environment(const char* name) {
 }
 
 } // namespace
+
+std::string_view theme_setting_code(ThemeSetting setting) {
+    switch (setting) {
+    case ThemeSetting::Light: return "light";
+    case ThemeSetting::Dark: return "dark";
+    case ThemeSetting::System: break;
+    }
+    return "system";
+}
+
+std::optional<ThemeSetting> theme_setting_from_code(std::string_view code) {
+    if (code == "light")
+        return ThemeSetting::Light;
+    if (code == "dark")
+        return ThemeSetting::Dark;
+    if (code == "system")
+        return ThemeSetting::System;
+    return std::nullopt;
+}
+
+bool detected_system_dark_theme() {
+#if defined(_WIN32)
+    DWORD value = 1;
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size) ==
+        ERROR_SUCCESS)
+        return value == 0;
+    return false; // deterministic fallback: light
+#elif defined(__linux__)
+    if (const char* gtk_theme = std::getenv("GTK_THEME")) {
+        std::string text{gtk_theme};
+        std::ranges::transform(text, text.begin(), [](unsigned char ch) {
+            return static_cast<char>(std::tolower(ch));
+        });
+        if (text.find("dark") != std::string::npos)
+            return true;
+    }
+    // GNOME/GTK exposes the preference without linking GTK into the GUI.
+    if (FILE* pipe = popen("gsettings get org.gnome.desktop.interface color-scheme 2>/dev/null", "r")) {
+        char buffer[64]{};
+        const bool read = std::fgets(buffer, sizeof(buffer), pipe) != nullptr;
+        pclose(pipe);
+        if (read) {
+            const std::string_view value{buffer};
+            if (value.find("prefer-dark") != std::string_view::npos)
+                return true;
+            if (value.find("prefer-light") != std::string_view::npos ||
+                value.find("default") != std::string_view::npos)
+                return false;
+        }
+    }
+    return false; // deterministic fallback: light
+#else
+    return false; // deterministic fallback where no lightweight probe exists
+#endif
+}
+
+bool resolve_dark_theme(ThemeSetting setting) {
+    switch (setting) {
+    case ThemeSetting::Dark: return true;
+    case ThemeSetting::Light: return false;
+    case ThemeSetting::System: return detected_system_dark_theme();
+    }
+    return false;
+}
 
 std::filesystem::path settings_file_path() {
     if (const auto override_path = environment("GMTOOLS_GUI_CONFIG"); !override_path.empty())
@@ -65,9 +144,23 @@ AppSettings load_settings(std::string& warning) {
             result.window_width = std::clamp(window.value("width", result.window_width), 900, 3840);
             result.window_height = std::clamp(window.value("height", result.window_height), 600, 2160);
         }
-        const auto theme = json.value("theme", std::string{"light"});
-        result.language = json.value("language", std::string{"zh_CN"});
-        result.dark_theme = theme == "dark";
+        if (json.contains("language") && json["language"].is_string()) {
+            if (const auto parsed =
+                    language_setting_from_code(json["language"].get<std::string>());
+                parsed)
+                result.language_mode = *parsed;
+        }
+        if (json.contains("theme") && json["theme"].is_string()) {
+            if (const auto parsed = theme_setting_from_code(json["theme"].get<std::string>());
+                parsed)
+                result.theme_mode = *parsed;
+        } else if (json.contains("dark_theme") && json["dark_theme"].is_boolean()) {
+            // Compatibility with older ImGui settings that stored only a bool.
+            result.theme_mode = json["dark_theme"].get<bool>() ? ThemeSetting::Dark
+                                                               : ThemeSetting::Light;
+        }
+        result.language = std::string{language_setting_code(result.language_mode)};
+        result.dark_theme = resolve_dark_theme(result.theme_mode);
         result.remember_directories = json.value("remember_directories", true);
         result.remember_export_settings = json.value("remember_export_settings", false);
         if (json.contains("paths") && json["paths"].is_object()) {
@@ -102,8 +195,8 @@ bool save_settings(const AppSettings& settings, std::string& error) {
     nlohmann::json json = {
         {"schema_version", kSchemaVersion},
         {"window", {{"width", settings.window_width}, {"height", settings.window_height}}},
-        {"language", settings.language},
-        {"theme", settings.dark_theme ? "dark" : "light"},
+        {"language", std::string{language_setting_code(settings.language_mode)}},
+        {"theme", std::string{theme_setting_code(settings.theme_mode)}},
         {"remember_directories", settings.remember_directories},
         {"remember_export_settings", settings.remember_export_settings},
         {"paths", {{"input", settings.last_input_dir}, {"output", settings.last_output_dir}}},

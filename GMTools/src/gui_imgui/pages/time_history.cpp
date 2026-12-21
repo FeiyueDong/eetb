@@ -1,7 +1,10 @@
 #include "pages/pages.hpp"
 
 #include "app.hpp"
+#include "common/chart_capture_ui.hpp"
+#include "common/chart_keys.hpp"
 #include "common/format.hpp"
+#include "common/localization.hpp"
 #include "common/plot_series.hpp"
 #include "common/theme.hpp"
 #include "common/ui_helpers.hpp"
@@ -22,8 +25,8 @@ ImVec4 processed_color() { return ImVec4(0.92f, 0.47f, 0.16f, 1.0f); }
 
 std::string value_with_unit(const Trace& trace, double value) {
     if (!std::isfinite(value))
-        return std::isnan(value) ? "NaN（无效样本）"
-                                 : (value > 0.0 ? "+Inf（无效样本）" : "-Inf（无效样本）");
+        return std::isnan(value) ? tr("NaN（无效样本）")
+                                 : (value > 0.0 ? tr("+Inf（无效样本）") : tr("-Inf（无效样本）"));
     std::string text = displayed_number(value);
     if (trace.unit != Unit::Unknown)
         text += " " + std::string{name(trace.unit)};
@@ -35,27 +38,27 @@ std::string y_axis_label(const Trace& trace) {
     if (trace.unit != Unit::Unknown)
         result += " (" + std::string{name(trace.unit)} + ")";
     else
-        result += "（单位未知）";
+        result += tr("（单位未知）");
     return result;
 }
 
 std::string processed_missing_reason(const Workspace& workspace, std::size_t channel) {
     const auto& processing = workspace.processing;
     if (processing.recipe.operations.empty())
-        return "处理配方为空：没有处理步骤，不产生处理后结果。";
+        return tr("处理配方为空：没有处理步骤，不产生处理后结果。");
     if (channel < workspace.selection.processing_selected.size() &&
         !workspace.selection.processing_selected[channel])
-        return "当前通道未勾选处理。";
+        return tr("当前通道未勾选处理。");
     if (processing.results_recipe_version != processing.recipe_version)
-        return "配方或源数据已经修改，当前通道尚无与当前配方一致的有效结果。";
+        return tr("配方或源数据已经修改，当前通道尚无与当前配方一致的有效结果。");
     if (processing.last_run.attempted &&
         processing.last_run.recipe_version == processing.recipe_version) {
         if (processing.last_run.state == gmtools::ProcessingState::Cancelled)
-            return "最近一次处理已取消，未发布部分结果。";
+            return tr("最近一次处理已取消，未发布部分结果。");
         if (processing.last_run.state == gmtools::ProcessingState::Failed)
-            return "最近一次处理失败，未发布部分结果；请查看时程分析页的诊断。";
+            return tr("最近一次处理失败，未发布部分结果；请查看时程分析页的诊断。");
     }
-    return "当前通道尚未执行处理或结果已失效。";
+    return tr("当前通道尚未执行处理或结果已失效。");
 }
 
 struct TracePlotSpec {
@@ -66,10 +69,10 @@ struct TracePlotSpec {
     std::uint64_t channel_version{0};
     std::uint64_t result_version{0};
     const char* curve_id{"time_original"};
-    const char* legend_label{"原始数据"};
-    const char* source_name{"原始数据"};
+    const char* legend_label{tr("原始数据")};
+    const char* source_name{tr("原始数据")};
     ImVec4 color{0.25f, 0.55f, 0.90f, 1.0f};
-    const char* x_label{"经过时间 (s)"};
+    const char* x_label{tr("经过时间 (s)")};
     bool show_legend{false};
 };
 
@@ -214,28 +217,27 @@ void draw_hover_marker_and_tooltip(const TracePlotSpec& spec, const AxisView& vi
     ImGui::BeginTooltip();
     ImGui::TextColored(spec.color, "%s", spec.source_name);
     ImGui::Separator();
-    ImGui::Text("%s：%s", quantity_text(spec.trace->quantity).c_str(),
+    ImGui::Text(tr("%s：%s"), quantity_text(spec.trace->quantity).c_str(),
                 value_with_unit(*spec.trace, y).c_str());
     if (spec.time_mode) {
         const double local_time = x - spec.x_offset;
         if (spec.x_offset != 0.0) {
-            ImGui::Text("记录时间轴：%s s（从原始首样本起）", displayed_number(x).c_str());
-            ImGui::Text("处理后经过时间：%s s（从处理后首样本起）",
+            ImGui::Text(tr("记录时间轴：%s s（从原始首样本起）"), displayed_number(x).c_str());
+            ImGui::Text(tr("处理后经过时间：%s s（从处理后首样本起）"),
                         displayed_number(local_time).c_str());
         } else {
-            ImGui::Text("经过时间：%s s（从首样本起）", displayed_number(x).c_str());
+            ImGui::Text(tr("经过时间：%s s（从首样本起）"), displayed_number(x).c_str());
         }
-        ImGui::Text("绝对时间：%s", elapsed_to_utc_text(*spec.trace, local_time).c_str());
+        ImGui::Text(tr("绝对时间：%s"), elapsed_to_utc_text(*spec.trace, local_time).c_str());
     } else {
-        ImGui::TextUnformatted("采样间隔未知：横轴按样本编号显示");
+        ImGui::TextUnformatted(tr("采样间隔未知：横轴按样本编号显示"));
     }
-    ImGui::Text("样本编号：%zu（从 1 起）", *index + 1);
+    ImGui::Text(tr("样本编号：%zu（从 1 起）"), *index + 1);
     ImGui::EndTooltip();
 }
 
 bool draw_trace_plot(App& app, const TracePlotSpec& spec, PlotViewRef view, AxisView& axis,
                      float height, const char* plot_id, bool show_legend) {
-    (void)app;
     if (!spec.trace || spec.trace->samples.empty())
         return false;
     const Trace& trace = *spec.trace;
@@ -301,9 +303,9 @@ bool draw_trace_plot(App& app, const TracePlotSpec& spec, PlotViewRef view, Axis
 
         if (view.cache.series.empty()) {
             const double centre_y = view.y_min + (view.y_max - view.y_min) * 0.5;
-            ImPlot::PlotText("当前范围无有效样本", (visible_x_min + visible_x_max) * 0.5, centre_y);
+            ImPlot::PlotText(tr("当前范围无有效样本"), (visible_x_min + visible_x_max) * 0.5, centre_y);
         }
-        if (ImPlot::IsPlotHovered()) {
+        if (!app.chart_capture.suppress_overlays() && ImPlot::IsPlotHovered()) {
             const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
             draw_hover_marker_and_tooltip(spec, visible_axis, mouse.x);
         }
@@ -346,7 +348,7 @@ void draw_compare_overlay(App& app, const TracePlotSpec& original_spec,
     const bool show_original = plot.compare_show_original;
     const bool show_processed = plot.compare_show_processed;
     if (!show_original && !show_processed) {
-        muted_text("原始与处理后曲线均已隐藏；勾选上方复选框可恢复显示。");
+        muted_text(tr("原始与处理后曲线均已隐藏；勾选上方复选框可恢复显示。"));
         return;
     }
 
@@ -444,12 +446,12 @@ void draw_compare_overlay(App& app, const TracePlotSpec& original_spec,
             (!show_processed || proc_ref.cache.series.empty());
         if (all_empty) {
             const double centre_y = original_view.y_min + (original_view.y_max - original_view.y_min) * 0.5;
-            ImPlot::PlotText("当前范围无有效样本", (visible_x_min + visible_x_max) * 0.5, centre_y);
+            ImPlot::PlotText(tr("当前范围无有效样本"), (visible_x_min + visible_x_max) * 0.5, centre_y);
         } else if (any_empty) {
             (void)any_empty;
         }
 
-        if (ImPlot::IsPlotHovered()) {
+        if (!app.chart_capture.suppress_overlays() && ImPlot::IsPlotHovered()) {
             const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
             const auto hover_side = [&](const TracePlotSpec& spec, double& x, double& y,
                                         std::optional<std::size_t>& index) -> bool {
@@ -488,19 +490,19 @@ void draw_compare_overlay(App& app, const TracePlotSpec& original_spec,
                 if (have_proc)
                     marker(processed_spec, px, py, "##hover_overlay_proc");
                 ImGui::BeginTooltip();
-                ImGui::TextColored(original_spec.color, "当前通道对比");
+                ImGui::TextColored(original_spec.color, "%s", tr("当前通道对比"));
                 ImGui::Separator();
                 if (have_orig) {
-                    ImGui::TextUnformatted("原始数据");
-                    ImGui::Text("  值：%s", value_with_unit(*original_spec.trace, oy).c_str());
-                    ImGui::Text("  时间：%s s（原始记录轴）", displayed_number(ox).c_str());
-                    ImGui::Text("  样本 %zu（从 1 起）", *oi + 1);
+                    ImGui::TextUnformatted(tr("原始数据"));
+                    ImGui::Text(tr("  值：%s"), value_with_unit(*original_spec.trace, oy).c_str());
+                    ImGui::Text(tr("  时间：%s s（原始记录轴）"), displayed_number(ox).c_str());
+                    ImGui::Text(tr("  样本 %zu（从 1 起）"), *oi + 1);
                 }
                 if (have_proc) {
-                    ImGui::TextUnformatted("处理后数据");
-                    ImGui::Text("  值：%s", value_with_unit(*processed_spec.trace, py).c_str());
-                    ImGui::Text("  记录时间轴：%s s", displayed_number(px).c_str());
-                    ImGui::Text("  样本 %zu（从 1 起）", *pi + 1);
+                    ImGui::TextUnformatted(tr("处理后数据"));
+                    ImGui::Text(tr("  值：%s"), value_with_unit(*processed_spec.trace, py).c_str());
+                    ImGui::Text(tr("  记录时间轴：%s s"), displayed_number(px).c_str());
+                    ImGui::Text(tr("  样本 %zu（从 1 起）"), *pi + 1);
                 }
                 ImGui::EndTooltip();
             }
@@ -537,7 +539,7 @@ void draw_time_history_page(App& app) {
     auto& ws = app.workspace;
     const Trace* trace = ws.viewed_trace();
     if (!trace) {
-        ImGui::TextDisabled("没有可显示的通道");
+        ImGui::TextDisabled("%s", tr("没有可显示的通道"));
         return;
     }
     draw_processing_panel(app);
@@ -559,32 +561,45 @@ void draw_time_history_page(App& app) {
                        trace_title(*title_trace, channel + 1).c_str());
     ImGui::SameLine();
     ImGui::TextDisabled("%s", object == AnalysisObject::Original
-                                  ? "原始数据"
-                                  : (object == AnalysisObject::Processed ? "处理后数据" : "原始/处理后对比"));
+                                  ? tr("原始数据")
+                                  : (object == AnalysisObject::Processed ? tr("处理后数据")
+                                                                        : tr("原始/处理后对比")));
 
     const float plot_footer_height = ImGui::GetTextLineHeightWithSpacing() + 4.0f;
     bool reset_clicked = false;
-    if (ImGui::Button("重置视图"))
+    if (ImGui::Button(tr("重置视图")))
         reset_clicked = true;
-    tooltip_if_hovered("将当前模式的横轴恢复到完整范围，并按可见数据重置纵轴。");
+    tooltip_if_hovered(tr("将当前模式的横轴恢复到完整范围，并按可见数据重置纵轴。"));
     ImGui::SameLine();
-    if (ImGui::Button("编辑通道参数…"))
+    if (ImGui::Button(tr("编辑通道参数…")))
         app.open_channel_dialog();
     ImGui::SameLine();
-    if (ImGui::Button("导出波形…"))
+    if (ImGui::Button(tr("导出波形…")))
         app.open_export_dialog();
-    if (object == AnalysisObject::Compare) {
-        ImGui::SameLine();
-        if (ImGui::Checkbox("显示原始##compare_show_orig", &ws.plot.compare_show_original)) {
-            ws.plot.compare_original.reset_y = true;
-            ws.plot.compare_processed.reset_y = true;
-        }
-        ImGui::SameLine();
-        if (ImGui::Checkbox("显示处理后##compare_show_proc", &ws.plot.compare_show_processed)) {
-            ws.plot.compare_original.reset_y = true;
-            ws.plot.compare_processed.reset_y = true;
-        }
+    const bool compare_chart_visible =
+        ws.plot.compare_show_original || ws.plot.compare_show_processed;
+    const bool chart_png_available =
+        object == AnalysisObject::Original ||
+        ((object == AnalysisObject::Processed || object == AnalysisObject::Compare) &&
+         processed_valid && processed_trace &&
+         (object != AnalysisObject::Compare || compare_chart_visible));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!chart_png_available || app.chart_capture.armed ||
+                         app.pending_png_job.has_value() ||
+                         app.task_kind == TaskKind::PngExport);
+    if (ImGui::Button(tr("导出 PNG 图…"))) {
+        const char* scope = object == AnalysisObject::Original
+                                ? "original"
+                                : (object == AnalysisObject::Processed ? "processed" : "compare");
+        app.request_chart_png(time_history_chart_key(ws),
+                              chart_png_default_name(ws, channel, scope, "time"));
     }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s",
+                          chart_png_available
+                              ? tr("保存当前显示的单条时程、叠加对比或完整上下分图；包含坐标轴、图例与分图标题，不受后续缩放影响。")
+                              : tr("当前模式没有完整可用的图表（处理后结果缺失或两侧均已隐藏）。"));
     ImGui::Spacing();
 
     if (object == AnalysisObject::Original) {
@@ -601,23 +616,26 @@ void draw_time_history_page(App& app) {
         spec.channel_version = channel_version;
         spec.result_version = 0;
         spec.curve_id = "time_original";
-        spec.source_name = "原始数据";
+        spec.source_name = tr("原始数据");
         spec.color = accent_color();
-        spec.x_label = spec.time_mode ? "经过时间 (s)" : "样本编号（从 1 起）";
+        spec.x_label = spec.time_mode ? tr("经过时间 (s)") : tr("样本编号（从 1 起）");
         const float plot_height = std::max(120.0f, ImGui::GetContentRegionAvail().y - plot_footer_height);
-        draw_trace_plot(app, spec, as_view(ws.plot), ws.plot.x_axis, plot_height,
-                        "##time_history_plot", false);
+        app.chart_capture.note_key(time_history_chart_key(ws));
+        const bool drawn = draw_trace_plot(app, spec, as_view(ws.plot), ws.plot.x_axis,
+                                           plot_height, "##time_history_plot", false);
+        if (drawn)
+            record_chart_item(app.chart_capture);
         if (ws.plot.cache.truncated)
-            muted_text("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。");
-        std::string info = spec.time_mode ? "横轴：经过时间 (s)，从首样本起算"
-                                          : "横轴：样本编号（从 1 起），文件未提供采样间隔";
+            muted_text(tr("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。"));
+        std::string info = spec.time_mode ? tr("横轴：经过时间 (s)，从首样本起算")
+                                          : tr("横轴：样本编号（从 1 起），文件未提供采样间隔");
         if (trace->relative_start_seconds)
-            info += "；文件相对起点 " + displayed_number(*trace->relative_start_seconds) + " s";
+            info += tr("；文件相对起点 ") + displayed_number(*trace->relative_start_seconds) + " s";
         if (trace->start_time)
-            info += "；首样本 UTC " + timestamp(*trace->start_time);
+            info += tr("；首样本 UTC ") + timestamp(*trace->start_time);
         else
-            info += "；未提供绝对起始时间";
-        info += "；导出使用全部原始样本";
+            info += tr("；未提供绝对起始时间");
+        info += tr("；导出使用全部原始样本");
         truncated_text("##axis_info", info, info);
         return;
     }
@@ -625,9 +643,9 @@ void draw_time_history_page(App& app) {
     if (object == AnalysisObject::Processed) {
         if (!processed_valid || !processed_trace) {
             ImGui::Spacing();
-            ImGui::TextColored(warning_color(), "当前通道缺少有效处理后结果");
+            ImGui::TextColored(warning_color(), "%s", tr("当前通道缺少有效处理后结果"));
             wrapped_text(processed_missing_reason(ws, channel) +
-                         " 不会静默退回原始数据；请修改配方/勾选后重新处理。");
+                         tr(" 不会静默退回原始数据；请修改配方/勾选后重新处理。"));
             return;
         }
         const bool aligned = ws.processed_alignment_known(channel);
@@ -640,10 +658,11 @@ void draw_time_history_page(App& app) {
         spec.channel_version = channel_version;
         spec.result_version = ws.processed_result_version(channel);
         spec.curve_id = "time_processed";
-        spec.source_name = "处理后数据";
+        spec.source_name = tr("处理后数据");
         spec.color = processed_color();
-        spec.x_label = spec.time_mode ? (aligned ? "原始记录经过时间 (s)" : "处理后经过时间 (s)")
-                                      : "样本编号（从 1 起）";
+        spec.x_label = spec.time_mode
+                           ? (aligned ? tr("原始记录经过时间 (s)") : tr("处理后经过时间 (s)"))
+                           : tr("样本编号（从 1 起）");
         const PlotDomain domain = domain_of(*processed_trace, spec.time_mode, spec.x_offset);
         auto& view = ws.plot.processed;
         if (reset_clicked)
@@ -651,41 +670,45 @@ void draw_time_history_page(App& app) {
         sync_time_view(view, spec, domain);
 
         std::string meta = timing_text(*processed_trace) +
-                           "；执行 " + std::to_string(processed->steps.size()) + " 步";
+                           tr("；执行 ") + std::to_string(processed->steps.size()) + tr(" 步");
         if (processed->elapsed_offset_seconds)
-            meta += "；累计截取偏移 " + displayed_number(*processed->elapsed_offset_seconds) + " s";
+            meta += tr("；累计截取偏移 ") + displayed_number(*processed->elapsed_offset_seconds) + " s";
         if (processed->sample_offset)
-            meta += "；源样本偏移 " + std::to_string(*processed->sample_offset);
+            meta += tr("；源样本偏移 ") + std::to_string(*processed->sample_offset);
         if (processed->resample_end_shift_seconds)
-            meta += "；重采样末端偏移 " + displayed_number(*processed->resample_end_shift_seconds) + " s";
+            meta += tr("；重采样末端偏移 ") +
+                    displayed_number(*processed->resample_end_shift_seconds) + " s";
         truncated_text("##processed_meta", meta, meta);
         if (aligned && spec.x_offset != 0.0) {
-            muted_text("对比/显示时间基准：处理后曲线按原始记录时间轴显示，起点偏移 +" +
-                       displayed_number(spec.x_offset) + " s（只使用核心记录的偏移一次）。");
+            muted_text(tr("对比/显示时间基准：处理后曲线按原始记录时间轴显示，起点偏移 +") +
+                       displayed_number(spec.x_offset) + tr(" s（只使用核心记录的偏移一次）。"));
         } else if (aligned) {
-            muted_text("时间基准：处理后采样间隔与原始记录首样本对齐（偏移 0 s）。");
+            muted_text(tr("时间基准：处理后采样间隔与原始记录首样本对齐（偏移 0 s）。"));
         } else {
-            muted_text("时间基准不可靠：按处理后自身时间/样本坐标显示，不与原始记录虚构对齐。");
+            muted_text(tr("时间基准不可靠：按处理后自身时间/样本坐标显示，不与原始记录虚构对齐。"));
         }
         const float plot_height = std::max(120.0f, ImGui::GetContentRegionAvail().y - plot_footer_height);
-        draw_trace_plot(app, spec, as_view(view), view.x_axis, plot_height,
-                        "##time_processed_plot", false);
+        app.chart_capture.note_key(time_history_chart_key(ws));
+        const bool drawn = draw_trace_plot(app, spec, as_view(view), view.x_axis, plot_height,
+                                           "##time_processed_plot", false);
+        if (drawn)
+            record_chart_item(app.chart_capture);
         if (view.cache.truncated)
-            muted_text("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。");
+            muted_text(tr("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。"));
         std::string info = spec.time_mode
-                               ? (aligned ? "横轴：原始记录经过时间 (s)"
-                                          : "横轴：处理后经过时间 (s)，从处理后首样本起算")
-                               : "横轴：处理后样本编号（从 1 起）";
-        info += "；导出使用全部处理后样本与处理历史";
+                               ? (aligned ? tr("横轴：原始记录经过时间 (s)")
+                                          : tr("横轴：处理后经过时间 (s)，从处理后首样本起算"))
+                               : tr("横轴：处理后样本编号（从 1 起）");
+        info += tr("；导出使用全部处理后样本与处理历史");
         truncated_text("##axis_info", info, info);
         return;
     }
 
     // 对比模式：两侧独立判断可用性；任一侧缺失时明确提示，不宣称完成对比。
     if (!processed_valid || !processed_trace) {
-        ImGui::TextColored(warning_color(), "对比未完成：当前通道缺少有效处理后结果");
-        wrapped_text(std::string{"缺失侧：处理后数据（"} + processed_missing_reason(ws, channel) +
-                     "） 以下仅显示原始数据，不构成完整对比，也不会静默回退为处理后导出。");
+        ImGui::TextColored(warning_color(), "%s", tr("对比未完成：当前通道缺少有效处理后结果"));
+        wrapped_text(std::string{tr("缺失侧：处理后数据（")} + processed_missing_reason(ws, channel) +
+                     tr("） 以下仅显示原始数据，不构成完整对比，也不会静默回退为处理后导出。"));
         ws.sync_plot_state();
         if (reset_clicked)
             ws.reset_plot_view();
@@ -695,9 +718,9 @@ void draw_time_history_page(App& app) {
         spec.channel = channel;
         spec.channel_version = channel_version;
         spec.curve_id = "time_original";
-        spec.source_name = "原始数据";
+        spec.source_name = tr("原始数据");
         spec.color = accent_color();
-        spec.x_label = spec.time_mode ? "经过时间 (s)" : "样本编号（从 1 起）";
+        spec.x_label = spec.time_mode ? tr("经过时间 (s)") : tr("样本编号（从 1 起）");
         const float plot_height =
             std::max(120.0f, ImGui::GetContentRegionAvail().y - plot_footer_height);
         draw_trace_plot(app, spec, as_view(ws.plot), ws.plot.x_axis, plot_height,
@@ -715,8 +738,8 @@ void draw_time_history_page(App& app) {
     original_spec.channel_version = channel_version;
     original_spec.result_version = 0;
     original_spec.curve_id = "time_compare_original";
-    original_spec.legend_label = "原始数据";
-    original_spec.source_name = "原始数据";
+    original_spec.legend_label = tr("原始数据");
+    original_spec.source_name = tr("原始数据");
     original_spec.color = accent_color();
     original_spec.show_legend = true;
     TracePlotSpec processed_spec;
@@ -727,13 +750,56 @@ void draw_time_history_page(App& app) {
     processed_spec.channel_version = channel_version;
     processed_spec.result_version = ws.processed_result_version(channel);
     processed_spec.curve_id = "time_compare_processed";
-    processed_spec.legend_label = "处理后数据";
-    processed_spec.source_name = "处理后数据";
+    processed_spec.legend_label = tr("处理后数据");
+    processed_spec.source_name = tr("处理后数据");
     processed_spec.color = processed_color();
     processed_spec.show_legend = true;
 
-    const bool overlay = aligned && trace->quantity == processed_trace->quantity &&
-                         trace->unit == processed_trace->unit;
+    const bool overlay_compatible =
+        aligned && trace->quantity == processed_trace->quantity &&
+        trace->unit == processed_trace->unit;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr("曲线显示"));
+    ImGui::SameLine();
+    if (ImGui::Checkbox((std::string{tr("显示原始")} + "##compare_show_orig").c_str(),
+                        &ws.plot.compare_show_original)) {
+        ws.plot.compare_original.reset_y = true;
+        ws.plot.compare_processed.reset_y = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Checkbox((std::string{tr("显示处理后")} + "##compare_show_proc").c_str(),
+                        &ws.plot.compare_show_processed)) {
+        ws.plot.compare_original.reset_y = true;
+        ws.plot.compare_processed.reset_y = true;
+    }
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(tr("对比布局"));
+    ImGui::SameLine();
+    if (ImGui::RadioButton((std::string{tr("自动")} + "##compare_layout_auto").c_str(),
+                           ws.plot.compare_layout == CompareLayout::Auto))
+        ws.plot.compare_layout = CompareLayout::Auto;
+    tooltip_if_hovered(tr("自动：时间基准可靠且物理量、单位相同时叠加；否则上下分图。"));
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!overlay_compatible);
+    if (ImGui::RadioButton((std::string{tr("叠加")} + "##compare_layout_overlay").c_str(),
+                           ws.plot.compare_layout == CompareLayout::Overlay))
+        ws.plot.compare_layout = CompareLayout::Overlay;
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s",
+                          overlay_compatible
+                              ? tr("主动叠加：使用可靠的共同时间基准和统一纵轴。")
+                              : tr("叠加不可用：必须具有可靠共同时间基准且物理量、单位相同；仍按分图显示。"));
+    ImGui::SameLine();
+    if (ImGui::RadioButton((std::string{tr("分图")} + "##compare_layout_split").c_str(),
+                           ws.plot.compare_layout == CompareLayout::Split))
+        ws.plot.compare_layout = CompareLayout::Split;
+    tooltip_if_hovered(tr("主动分图：时间基准可靠时联动横轴，纵轴独立；基准不可靠时不联动。"));
+
+    const auto layout = ws.plot.compare_layout;
+    const bool overlay = overlay_compatible &&
+                         (layout == CompareLayout::Overlay ||
+                          layout == CompareLayout::Auto);
     const PlotDomain original_domain = domain_of(*trace, original_spec.time_mode, 0.0);
     const PlotDomain processed_domain =
         domain_of(*processed_trace, processed_spec.time_mode, processed_spec.x_offset);
@@ -743,29 +809,36 @@ void draw_time_history_page(App& app) {
         combined_domain.upper = std::max(original_domain.upper, processed_domain.upper);
     }
     if (aligned) {
-        original_spec.x_label = "原始记录经过时间 (s)";
-        processed_spec.x_label = "原始记录经过时间 (s)";
+        original_spec.x_label = tr("原始记录经过时间 (s)");
+        processed_spec.x_label = tr("原始记录经过时间 (s)");
     } else {
-        original_spec.x_label = original_spec.time_mode ? "原始经过时间 (s)" : "原始样本编号";
-        processed_spec.x_label = processed_spec.time_mode ? "处理后经过时间 (s)" : "处理后样本编号";
+        original_spec.x_label = original_spec.time_mode ? tr("原始经过时间 (s)") : tr("原始样本编号");
+        processed_spec.x_label =
+            processed_spec.time_mode ? tr("处理后经过时间 (s)") : tr("处理后样本编号");
     }
     const bool linked = aligned;
     const bool layout_changed =
         ws.plot.compare_linked != linked || ws.plot.compare_overlay != overlay;
     ws.plot.compare_linked = linked;
     ws.plot.compare_overlay = overlay;
-    if (linked)
+    if (layout == CompareLayout::Overlay && !overlay_compatible)
+        muted_text(tr("所选叠加不满足条件（共同时间基准不可靠或物理量/单位不同），已明确回退为上下分图。"));
+    else if (layout == CompareLayout::Split)
+        muted_text(linked
+                       ? tr("对比方式：主动上下分图，横轴按原始记录时间联动，纵轴独立。")
+                       : tr("时间基准不可靠：上下分图且横轴独立，不虚构时间对齐。"));
+    else if (linked)
         muted_text(overlay
-                       ? "对比方式：叠加显示（物理量与单位相同，共用纵轴），横轴按原始记录时间对齐。"
-                       : "对比方式：上下分图（物理量/单位不同），横轴按原始记录时间联动，纵轴独立。");
+                       ? tr("对比方式：叠加显示（物理量与单位相同，共用纵轴），横轴按原始记录时间对齐。")
+                       : tr("对比方式：上下分图（物理量/单位不同），横轴按原始记录时间联动，纵轴独立。"));
     else
-        muted_text("时间基准不可靠：上下分图且横轴独立，不虚构时间对齐。");
+        muted_text(tr("时间基准不可靠：上下分图且横轴独立，不虚构时间对齐。"));
 
-    std::string meta = "原始：" + timing_text(*trace) + "\n处理后：" +
-                       timing_text(*processed_trace) + "；执行 " +
-                       std::to_string(processed->steps.size()) + " 步";
+    std::string meta = std::string{tr("原始：")} + timing_text(*trace) + "\n" + tr("处理后：") +
+                       timing_text(*processed_trace) + tr("；执行 ") +
+                       std::to_string(processed->steps.size()) + tr(" 步");
     if (aligned && processed_spec.x_offset != 0.0)
-        meta += "；共同时间基准起点偏移 +" + displayed_number(processed_spec.x_offset) + " s";
+        meta += tr("；共同时间基准起点偏移 +") + displayed_number(processed_spec.x_offset) + " s";
     wrapped_text(meta);
 
     auto reset_compare = [&] {
@@ -786,24 +859,27 @@ void draw_time_history_page(App& app) {
     if (reset_clicked || layout_changed)
         reset_compare();
 
+    app.chart_capture.note_key(time_history_chart_key(ws));
     const float available_height = std::max(160.0f, ImGui::GetContentRegionAvail().y - plot_footer_height);
     if (overlay) {
         sync_time_view(ws.plot.compare_original, original_spec, combined_domain);
         sync_time_view(ws.plot.compare_processed, processed_spec, combined_domain);
         draw_compare_overlay(app, original_spec, processed_spec, combined_domain, available_height);
+        if (ws.plot.compare_show_original || ws.plot.compare_show_processed)
+            record_chart_item(app.chart_capture);
         if ((ws.plot.compare_show_original && ws.plot.compare_original.cache.truncated) ||
             (ws.plot.compare_show_processed && ws.plot.compare_processed.cache.truncated))
-            muted_text("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。");
+            muted_text(tr("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。"));
         truncated_text("##axis_info",
-                       "横轴：原始记录经过时间 (s)；导出使用两侧完整数据（按来源分别导出，不混写同一文件）。",
-                       "横轴：原始记录经过时间 (s)");
+                       tr("横轴：原始记录经过时间 (s)；导出使用两侧完整数据（按来源分别导出，不混写同一文件）。"),
+                       tr("横轴：原始记录经过时间 (s)"));
         return;
     }
 
     const bool show_orig = ws.plot.compare_show_original;
     const bool show_proc = ws.plot.compare_show_processed;
     if (!show_orig && !show_proc) {
-        muted_text("原始与处理后曲线均已隐藏；勾选上方复选框可恢复显示。");
+        muted_text(tr("原始与处理后曲线均已隐藏；勾选上方复选框可恢复显示。"));
         return;
     }
     const int visible_plots = (show_orig ? 1 : 0) + (show_proc ? 1 : 0);
@@ -824,26 +900,37 @@ void draw_time_history_page(App& app) {
 
     AxisView& shared_axis = ws.plot.compare_original.x_axis;
     if (show_orig) {
-        if (visible_plots == 2)
-            muted_text("原始数据");
+        if (visible_plots == 2) {
+            muted_text(tr("原始数据"));
+            record_chart_item(app.chart_capture);
+        }
         AxisView& axis = linked ? shared_axis : ws.plot.compare_original.x_axis;
-        draw_trace_plot(app, original_spec, as_view(ws.plot.compare_original), axis, single_height,
-                        "##time_compare_original_plot", false);
+        const bool drawn = draw_trace_plot(app, original_spec, as_view(ws.plot.compare_original),
+                                           axis, single_height, "##time_compare_original_plot",
+                                           false);
+        if (drawn)
+            record_chart_item(app.chart_capture);
     }
     if (show_proc) {
-        if (visible_plots == 2)
-            muted_text("处理后数据");
+        if (visible_plots == 2) {
+            muted_text(tr("处理后数据"));
+            record_chart_item(app.chart_capture);
+        }
         AxisView& axis = linked ? shared_axis : ws.plot.compare_processed.x_axis;
-        draw_trace_plot(app, processed_spec, as_view(ws.plot.compare_processed), axis,
-                        single_height, "##time_compare_processed_plot", false);
+        const bool drawn = draw_trace_plot(
+            app, processed_spec, as_view(ws.plot.compare_processed), axis, single_height,
+            "##time_compare_processed_plot", false);
+        if (drawn)
+            record_chart_item(app.chart_capture);
     }
     if ((show_orig && ws.plot.compare_original.cache.truncated) ||
         (show_proc && ws.plot.compare_processed.cache.truncated))
-        muted_text("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。");
+        muted_text(tr("当前范围离散样本较多，显示已保守限制分段/点数；放大后恢复有效区间，导出不受影响。"));
     truncated_text("##axis_info",
-                   linked ? "横轴：原始记录经过时间 (s)，两图联动；纵轴独立。导出使用两侧完整数据。"
-                          : "横轴：各自真实时间/样本坐标，未联动；导出使用两侧完整数据。",
-                   linked ? "横轴：原始记录经过时间 (s)，两图联动" : "横轴独立，不虚构时间对齐");
+                   linked ? tr("横轴：原始记录经过时间 (s)，两图联动；纵轴独立。导出使用两侧完整数据。")
+                          : tr("横轴：各自真实时间/样本坐标，未联动；导出使用两侧完整数据。"),
+                   linked ? tr("横轴：原始记录经过时间 (s)，两图联动")
+                          : tr("横轴独立，不虚构时间对齐"));
 }
 
 }  // namespace gmtools::imgui

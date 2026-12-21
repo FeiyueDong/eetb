@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -47,10 +48,19 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
                            const std::string& x_unit,
                            const std::array<AnalysisCurveInput, 2>& curves);
 
-// Save a serialized analysis result through the core staging/source-protection
-// path, asking for explicit overwrite confirmation when needed.
+// Data captured on the UI thread after a path/overwrite decision. The returned
+// callable owns all data it reads and may run on the background worker.
+struct AnalysisExportSnapshot {
+    std::function<std::string()> serialize;
+};
+
+using AnalysisExportSnapshotBuilder = std::function<std::optional<AnalysisExportSnapshot>()>;
+
+// Ask for a path/overwrite permission, capture a stable analysis snapshot,
+// then serialize and write it on the background task slot through the core
+// staging/source-protection path.
 void export_analysis_text(App& app, const std::string& default_name,
                           const std::string& extension, const std::string& filter_label,
-                          const std::string& title, const std::string& text);
+                          const std::string& title, AnalysisExportSnapshotBuilder build_snapshot);
 
 }  // namespace gmtools::imgui

@@ -2,6 +2,7 @@
 
 #include "common/axis.hpp"
 #include "common/plot_series.hpp"
+#include "common/xy_plot.hpp"
 #include "gmtools/analysis.hpp"
 #include "gmtools/gmtools.hpp"
 #include "gmtools/processing.hpp"
@@ -21,8 +22,24 @@ enum class Page { TimeHistory, Frequency, ResponseSpectrum, GroundMotion };
 // 四个主要页面共享的原始/处理后/对比分析对象。
 enum class AnalysisObject { Original, Processed, Compare };
 
+// Display-only layout choice for the time-history comparison. Auto keeps the
+// historical compatibility rule; Overlay/Spit never override missing time
+// alignment or mismatched physical quantity/unit.
+enum class CompareLayout { Auto, Overlay, Split };
+
 // 分析缓存的两个输入来源。处理后的结果必须来自当前配方及源数据版本。
 enum class AnalysisSource { Original, Processed };
+
+enum class AnalysisTaskType { Spectrum, ResponseSpectrum, GroundMotion };
+
+// One queued or running analysis request. The token identifies the slot that
+// was reserved for it; stale requests must never clear a newer slot.
+struct AnalysisRequest {
+    AnalysisTaskType type{AnalysisTaskType::Spectrum};
+    std::size_t channel{0};
+    AnalysisSource source{AnalysisSource::Original};
+    std::uint64_t token{0};
+};
 
 enum class ResponseSpectrumComponent { Sd, Sv, Sa, Psv, Psa };
 
@@ -109,6 +126,7 @@ struct PlotState {
     TimePlotView compare_processed;
     bool compare_linked{false};
     bool compare_overlay{false};
+    CompareLayout compare_layout{CompareLayout::Auto};
     bool compare_show_original{true};
     bool compare_show_processed{true};
 };
@@ -180,6 +198,16 @@ struct GroundMotionSlot {
 // 频谱/反应谱页面共用的 XY 显示状态。计算缓存存储在 AnalysisState 的槽位中；
 // 这里只保存与显示相关且独立于计算的坐标、图例和显示降采样缓存。
 struct XyViewState {
+    struct CurveCache {
+        bool valid{false};
+        std::string data_tag;
+        XySeriesInfo info;
+        bool indices_valid{false};
+        bool indices_log_x{false};
+        bool indices_log_y{false};
+        std::vector<std::size_t> valid_indices;
+    };
+
     AxisView x_axis;
     double y_min[2]{-1.0, -1.0};
     double y_max[2]{1.0, 1.0};
@@ -188,6 +216,8 @@ struct XyViewState {
     bool need_reset{true};
     bool reset_y[2]{true, true};
     std::string signature;
+    // Data-identity caches reused across frames and display-only resets.
+    CurveCache curve_caches[2];
     struct Cache {
         bool valid{false};
         std::string signature;

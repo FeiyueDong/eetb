@@ -1,5 +1,6 @@
 #include "common/ui_helpers.hpp"
 
+#include "common/localization.hpp"
 #include "common/theme.hpp"
 
 #include <algorithm>
@@ -57,7 +58,7 @@ void text_panel(const char* id, const std::string& text, const ImVec2& size, boo
     ImGui::BeginChild("##panel", size, ImGuiChildFlags_Borders,
                       wrap ? 0 : ImGuiWindowFlags_HorizontalScrollbar);
     if (text.empty()) {
-        muted_text(empty_text);
+        muted_text(tr(empty_text));
     } else if (wrap) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextUnformatted(text.c_str());

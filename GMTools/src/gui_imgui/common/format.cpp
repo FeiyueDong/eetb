@@ -1,5 +1,7 @@
 #include "common/format.hpp"
 
+#include "common/localization.hpp"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -92,13 +94,13 @@ bool compatible_quantity_unit(Quantity quantity, Unit unit) {
 
 std::string quantity_text(Quantity quantity) {
     switch (quantity) {
-    case Quantity::Unknown: return "未知物理量";
-    case Quantity::Acceleration: return "加速度";
-    case Quantity::Velocity: return "速度";
-    case Quantity::Displacement: return "位移";
-    case Quantity::Counts: return "计数";
+    case Quantity::Unknown: return tr("未知物理量");
+    case Quantity::Acceleration: return tr("加速度");
+    case Quantity::Velocity: return tr("速度");
+    case Quantity::Displacement: return tr("位移");
+    case Quantity::Counts: return tr("计数");
     }
-    return "未知物理量";
+    return tr("未知物理量");
 }
 
 std::string format_text(FormatId format) { return upper_ascii(std::string{name(format)}); }
@@ -116,27 +118,27 @@ std::string diagnostic_text(const Diagnostics& diagnostics) {
 std::string trace_title(const Trace& trace, std::size_t channel) {
     std::string result = channel < 10 ? "0" + std::to_string(channel) : std::to_string(channel);
     result += "  ";
-    result += trace.name.empty() ? "未命名通道" : trace.name;
+    result += trace.name.empty() ? tr("未命名通道") : trace.name;
     return result;
 }
 
 std::string channel_meta_line(const Trace& trace) {
-    std::string result = std::to_string(trace.samples.size()) + " 样本 · dt ";
-    result += trace.dt_seconds ? displayed_number(*trace.dt_seconds) + " s" : "未知";
+    std::string result = std::to_string(trace.samples.size()) + " " + tr("样本") + " · dt ";
+    result += trace.dt_seconds ? displayed_number(*trace.dt_seconds) + " s" : tr("未知");
     result += " · ";
     result += name(trace.unit);
     return result;
 }
 
 std::string timing_text(const Trace& trace) {
-    std::string result = std::to_string(trace.samples.size()) + " 样本";
-    result += "，dt ";
-    result += trace.dt_seconds ? displayed_number(*trace.dt_seconds) + " s" : "未知";
+    std::string result = std::to_string(trace.samples.size()) + " " + tr("样本");
+    result += tr("，dt ");
+    result += trace.dt_seconds ? displayed_number(*trace.dt_seconds) + " s" : tr("未知");
     if (const auto span = trace.sample_span())
-        result += "，跨度 " + displayed_number(*span) + " s";
+        result += tr("，跨度 ") + displayed_number(*span) + " s";
     if (const auto length = trace.record_length())
-        result += "，长度 " + displayed_number(*length) + " s";
-    result += "，单位 " + std::string{name(trace.unit)};
+        result += tr("，长度 ") + displayed_number(*length) + " s";
+    result += tr("，单位 ") + std::string{name(trace.unit)};
     return result;
 }
 
@@ -164,7 +166,7 @@ std::string utc_at(const Trace& trace, double elapsed_seconds) {
 
 std::string elapsed_to_utc_text(const Trace& trace, double elapsed_seconds) {
     const auto text = utc_at(trace, elapsed_seconds);
-    return text.empty() ? std::string{"未知（文件未提供首样本 UTC）"} : text;
+    return text.empty() ? tr("未知（文件未提供首样本 UTC）") : text;
 }
 
 } // namespace gmtools::imgui

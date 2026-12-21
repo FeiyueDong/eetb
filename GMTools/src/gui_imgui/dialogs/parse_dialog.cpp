@@ -3,6 +3,7 @@
 #include "app.hpp"
 #include "common/file_dialog.hpp"
 #include "common/format.hpp"
+#include "common/localization.hpp"
 #include "common/theme.hpp"
 #include "common/ui_helpers.hpp"
 
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -20,7 +22,14 @@
 namespace gmtools::imgui {
 namespace {
 
-constexpr const char* kParsePopupId = "导入设置###gmtools_parse_modal";
+std::string combo_items(std::initializer_list<const char*> items) {
+    std::string text;
+    for (const char* item : items) {
+        text += item;
+        text += '\0';
+    }
+    return text;
+}
 
 bool suggestion_applicable(const TextSuggestion& suggestions) {
     const auto& proposed = suggestions.options;
@@ -67,9 +76,9 @@ std::string header_preview_for(const ReadResult& result) {
             text += "\n";
         text += trace_title(trace, i + 1) + "\n";
         if (trace.start_time)
-            text += "起始 UTC = " + timestamp(*trace.start_time) + "\n";
+            text += tr("起始 UTC = ") + timestamp(*trace.start_time) + "\n";
         if (trace.relative_start_seconds)
-            text += "相对起点 = " + displayed_number(*trace.relative_start_seconds) + " s\n";
+            text += tr("相对起点 = ") + displayed_number(*trace.relative_start_seconds) + " s\n";
         text += timing_text(trace) + "\n";
         for (const auto* key : {"modified.dimension", "modified.sensitivity", "modified.si_unit",
                                 "calibration.factor", "mseed.encoding", "sac.reference_utc",
@@ -124,10 +133,11 @@ void ParseDialogState::build_source_preview() {
                 raw_preview_text += '\n';
             raw_preview_text += lines[i];
         }
-        raw_preview_label = "原文预览 · 前 " + std::to_string(lines.size()) + " 行 / 共 " +
-                            std::to_string(row) + " 行";
+        raw_preview_label = std::string{tr("原文预览 · 前 ")} +
+                            std::to_string(lines.size()) + tr(" 行 / 共 ") +
+                            std::to_string(row) + tr(" 行");
     } else {
-        raw_preview_label = "解码头段信息";
+        raw_preview_label = tr("解码头段信息");
     }
 }
 
@@ -179,7 +189,7 @@ void ParseDialogState::invalidate_preview() {
     if (!raw_text)
         header_preview_text.clear();
     if (!busy)
-        feedback = "参数已更改，请点击“预览解析”或“确认导入”应用新参数。";
+        feedback = tr("参数已更改，请点击“预览解析”或“确认导入”应用新参数。");
 }
 
 ReadOptions ParseDialogState::current_options() const {
@@ -189,10 +199,10 @@ ReadOptions ParseDialogState::current_options() const {
 
     const auto sampling = trim(sampling_value);
     if (!sampling.empty()) {
-        const auto value = parse_finite_number(sampling, "采样");
+        const auto value = parse_finite_number(sampling, tr("采样"));
         if (!value)
-            throw std::invalid_argument(sampling_kind == 0 ? "采样间隔 dt 必须是有限数字"
-                                                           : "采样频率 fs 必须是有限数字");
+            throw std::invalid_argument(sampling_kind == 0 ? tr("采样间隔 dt 必须是有限数字")
+                                                           : tr("采样频率 fs 必须是有限数字"));
         if (sampling_kind == 0)
             result.overrides.dt_seconds = *value;
         else
@@ -208,9 +218,9 @@ ReadOptions ParseDialogState::current_options() const {
         const auto factor_text = trim(calibration_factor);
         const auto factor = parse_number(factor_text);
         if (!factor || !std::isfinite(*factor) || *factor == 0.0)
-            throw std::invalid_argument("手动标定需要有限非零的“单位/计数”系数");
+            throw std::invalid_argument(tr("手动标定需要有限非零的“单位/计数”系数"));
         if (!calibration_unit)
-            throw std::invalid_argument("手动标定需要选择目标物理单位");
+            throw std::invalid_argument(tr("手动标定需要选择目标物理单位"));
         result.calibration_factor = *factor;
         result.calibration_unit = *calibration_unit;
     }
@@ -227,16 +237,16 @@ ReadOptions ParseDialogState::current_options() const {
     auto& text = result.text;
     const auto first = trim(first_line);
     if (!first.empty()) {
-        const auto index = parse_positive_index(first, "起始行");
+        const auto index = parse_positive_index(first, tr("起始行"));
         if (!index)
-            throw std::invalid_argument("起始行必须是正整数（行号从 1 起）");
+            throw std::invalid_argument(tr("起始行必须是正整数（行号从 1 起）"));
         text.first_line = *index;
     }
     const auto last = trim(last_line);
     if (!last.empty()) {
-        const auto index = parse_positive_index(last, "结束行");
+        const auto index = parse_positive_index(last, tr("结束行"));
         if (!index)
-            throw std::invalid_argument("结束行必须是正整数（行号从 1 起）");
+            throw std::invalid_argument(tr("结束行必须是正整数（行号从 1 起）"));
         text.last_line = *index;
     }
     if (layout_index != 0)
@@ -245,16 +255,16 @@ ReadOptions ParseDialogState::current_options() const {
     if (layout_index != 1) {
         const auto time_text = trim(time_column);
         if (!time_text.empty()) {
-            const auto index = parse_positive_index(time_text, "时间列");
+            const auto index = parse_positive_index(time_text, tr("时间列"));
             if (!index)
-                throw std::invalid_argument("时间列必须是正整数（列号从 1 起）");
+                throw std::invalid_argument(tr("时间列必须是正整数（列号从 1 起）"));
             text.time_column = *index;
         }
         const auto columns_text = trim(data_columns);
         if (!columns_text.empty()) {
             const auto columns = parse_column_list(columns_text);
             if (!columns)
-                throw std::invalid_argument("数据列请使用逗号分隔的正整数，例如 2,3");
+                throw std::invalid_argument(tr("数据列请使用逗号分隔的正整数，例如 2,3"));
             text.data_columns = *columns;
         }
     }
@@ -262,9 +272,9 @@ ReadOptions ParseDialogState::current_options() const {
     if (!factor_text.empty()) {
         const auto factor = parse_number(factor_text);
         if (!factor || !std::isfinite(*factor))
-            throw std::invalid_argument("数值因子必须是有限数字");
+            throw std::invalid_argument(tr("数值因子必须是有限数字"));
         if (*factor == 0.0)
-            throw std::invalid_argument("数值因子不能为 0");
+            throw std::invalid_argument(tr("数值因子不能为 0"));
         text.numeric_factor = *factor;
     }
     return result;
@@ -277,7 +287,7 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
     try {
         used = current_options();
     } catch (const std::exception& problem) {
-        feedback = std::string{"参数无效："} + problem.what();
+        feedback = std::string{tr("参数无效：")} + problem.what();
         confirming = false;
         return;
     }
@@ -290,7 +300,7 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
     preview_options = used;
     busy = true;
     confirming = confirm;
-    feedback = confirm ? "正在解析并准备导入…" : "正在解析记录…";
+    feedback = confirm ? tr("正在解析并准备导入…") : tr("正在解析记录…");
 
     struct PreviewOutcome {
         std::shared_ptr<ReadResult> result;
@@ -303,7 +313,7 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
     auto* app_ptr = &app;
 
     const bool started = app.start_task(
-        TaskKind::Preview, confirm ? "正在解析并准备导入…" : "正在解析导入参数…",
+        TaskKind::Preview, confirm ? tr("正在解析并准备导入…") : tr("正在解析导入参数…"),
         [bytes_input, used, confirm, outcome](std::stop_token) {
             outcome->result = std::make_shared<ReadResult>(read(bytes_input->bytes, used));
             if (!confirm && is_generic_text(outcome->result->data.source_format)) {
@@ -319,11 +329,11 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
             self->busy = false;
             self->confirming = false;
             if (!app_ptr->task_error.empty()) {
-                self->feedback = "解析失败：" + app_ptr->task_error;
+                self->feedback = tr("解析失败：") + app_ptr->task_error;
                 return;
             }
             if (!outcome || !outcome->result) {
-                self->feedback = "解析失败：没有返回结果。";
+                self->feedback = tr("解析失败：没有返回结果。");
                 return;
             }
             const auto& result = *outcome->result;
@@ -332,7 +342,7 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
                     self->pending_confirm_result = outcome->result;
                     self->pending_confirm_options = used;
                     self->confirm_ready = true;
-                    self->feedback = "解析完成，正在导入…";
+                    self->feedback = tr("解析完成，正在导入…");
                     return;
                 }
                 self->preview_result = outcome->result;
@@ -340,7 +350,7 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
                 self->update_header_preview();
                 self->feedback = has_errors(result.diagnostics)
                                      ? diagnostic_text(result.diagnostics)
-                                     : std::string{"解析结果没有任何通道，请检查输入参数或指定格式。"};
+                                     : std::string{tr("解析结果没有任何通道，请检查输入参数或指定格式。")};
                 return;
             }
             self->preview_result = outcome->result;
@@ -351,18 +361,19 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
             self->update_header_preview();
             std::string description = diagnostic_text(result.diagnostics);
             if (self->preview_valid) {
-                std::string summary = "就绪 · " + format_text(result.data.source_format) + " · " +
-                                      std::to_string(result.data.traces.size()) + " 个通道";
+                std::string summary = std::string{tr("就绪 · ")} +
+                                      format_text(result.data.source_format) + " · " +
+                                      std::to_string(result.data.traces.size()) + tr(" 个通道");
                 for (std::size_t i = 0; i < result.data.traces.size(); ++i) {
                     const auto& trace = result.data.traces[i];
                     summary += "\n" + trace_title(trace, i + 1) + " — " + timing_text(trace);
                 }
                 description = summary + (description.empty() ? "" : "\n" + description);
             } else if (description.empty()) {
-                description = "解析失败：没有可用通道。";
+                description = tr("解析失败：没有可用通道。");
             }
             for (const auto& evidence : outcome->suggestion.evidence)
-                description += "\n建议依据 · " + evidence;
+                description += std::string{"\n"} + tr("建议依据 · ") + evidence;
             if (!outcome->suggestion.diagnostics.empty())
                 description += "\n" + diagnostic_text(outcome->suggestion.diagnostics);
             self->feedback = description;
@@ -370,7 +381,7 @@ void ParseDialogState::start_preview(App& app, bool confirm) {
     if (!started) {
         busy = false;
         confirming = false;
-        feedback = "当前有任务正在执行，请稍后再解析。";
+        feedback = tr("当前有任务正在执行，请稍后再解析。");
     }
 }
 
@@ -392,7 +403,7 @@ void ParseDialogState::open_dialog(App& app, std::shared_ptr<const InputFile> in
     confirm_ready = false;
     pending_confirm_result.reset();
     load_options(initial);
-    feedback = "请检查原文与解析参数，然后预览解析或确认导入。";
+    feedback = tr("请检查原文与解析参数，然后预览解析或确认导入。");
     open = true;
     start_preview(app, false);
 }
@@ -414,27 +425,29 @@ void ParseDialogState::apply_suggestions(App& app) {
         load_options(merged.options);
         invalidate_preview();
     } catch (const std::exception& problem) {
-        feedback = std::string{"无法应用文本建议："} + problem.what();
+        feedback = std::string{tr("无法应用文本建议：")} + problem.what();
         return;
     }
     start_preview(app, false);
 }
 
 void ParseDialogState::draw(App& app) {
+    const std::string popup_id = std::string{tr("导入设置")} + "###gmtools_parse_modal";
+    const char* parse_popup_id = popup_id.c_str();
     // 后台确认成功后由 poll_tasks 设置 open=false；弹窗本身仍需在 ImGui
     // 帧内关闭，因此在 open=false 时若弹窗仍打开，补一次关闭操作。
     if (!open) {
-        if (ImGui::IsPopupOpen(kParsePopupId)) {
-            if (ImGui::BeginPopupModal(kParsePopupId, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        if (ImGui::IsPopupOpen(parse_popup_id)) {
+            if (ImGui::BeginPopupModal(parse_popup_id, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
                 ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
             }
         }
         return;
     }
-    if (!ImGui::IsPopupOpen(kParsePopupId))
-        ImGui::OpenPopup(kParsePopupId);
-    if (!begin_modal(kParsePopupId, ImVec2(1080.0f, 760.0f), ImVec2(720.0f, 480.0f)))
+    if (!ImGui::IsPopupOpen(parse_popup_id))
+        ImGui::OpenPopup(parse_popup_id);
+    if (!begin_modal(parse_popup_id, ImVec2(1080.0f, 760.0f), ImVec2(720.0f, 480.0f)))
         return;
 
     if (confirm_ready) {
@@ -461,13 +474,13 @@ void ParseDialogState::draw(App& app) {
     }
 
     bool changed = false;
-    ImGui::TextColored(accent_color(), "导入设置");
+    ImGui::TextColored(accent_color(), "%s", tr("导入设置"));
     ImGui::SameLine();
     const std::string file = path_to_utf8(path.filename());
     const std::string full_path = path_to_utf8(path);
     truncated_text("##parse_file", file, full_path, ImGui::GetContentRegionAvail().x * 0.55f);
     ImGui::SameLine();
-    muted_text("行号与列号从 1 起");
+    muted_text(tr("行号与列号从 1 起"));
     ImGui::Separator();
 
     const float footer_height = ImGui::GetFrameHeightWithSpacing() + 8.0f;
@@ -477,10 +490,11 @@ void ParseDialogState::draw(App& app) {
     ImGui::BeginChild("##parse_settings", ImVec2(left_width, body_height), ImGuiChildFlags_Borders);
     ImGui::BeginDisabled(busy);
 
-    section_heading("输入格式");
-    const std::string format_label = format == FormatId::Auto ? "自动识别" : format_text(format);
+    section_heading(tr("输入格式"));
+    const std::string format_label =
+        format == FormatId::Auto ? std::string{tr("自动识别")} : format_text(format);
     if (ImGui::BeginCombo("##input_format", format_label.c_str())) {
-        if (ImGui::Selectable("自动识别", format == FormatId::Auto)) {
+        if (ImGui::Selectable(tr("自动识别"), format == FormatId::Auto)) {
             if (format != FormatId::Auto) {
                 format = FormatId::Auto;
                 changed = true;
@@ -507,7 +521,7 @@ void ParseDialogState::draw(App& app) {
         ImGui::EndCombo();
     }
     if (detected != FormatId::Auto)
-        muted_text("自动识别结果：" + format_text(detected));
+        muted_text(tr("自动识别结果：") + format_text(detected));
 
     const FormatId effective = format == FormatId::Auto ? detected : format;
     const bool generic = raw_text && input && is_generic_text(effective);
@@ -516,47 +530,56 @@ void ParseDialogState::draw(App& app) {
                                effective == FormatId::Vt2 || effective == FormatId::Dt2);
 
     if (text_enabled) {
-        section_heading("文本数据");
-        ImGui::TextUnformatted("起始行");
-        changed |= ImGui::InputTextWithHint("##first_line", "自动", &first_line);
-        ImGui::TextUnformatted("结束行");
-        changed |= ImGui::InputTextWithHint("##last_line", "文件末尾", &last_line);
-        ImGui::TextUnformatted("布局");
+        section_heading(tr("文本数据"));
+        ImGui::TextUnformatted(tr("起始行"));
+        changed |= ImGui::InputTextWithHint("##first_line", tr("自动"), &first_line);
+        ImGui::TextUnformatted(tr("结束行"));
+        changed |= ImGui::InputTextWithHint("##last_line", tr("文件末尾"), &last_line);
+        ImGui::TextUnformatted(tr("布局"));
+        const std::string layout_items =
+            combo_items({tr("格式默认"), tr("顺序 (Sequential)"), tr("按列 (Columnar)")});
         changed |= ImGui::Combo("##layout", &layout_index,
-                                "格式默认\0顺序 (Sequential)\0按列 (Columnar)\0");
-        tooltip_if_hovered("顺序：每行数值依次属于同一通道；按列：每个数据列为一个通道。");
-        ImGui::TextUnformatted("分隔符");
+                                layout_items.c_str());
+        tooltip_if_hovered(tr("顺序：每行数值依次属于同一通道；按列：每个数据列为一个通道。"));
+        ImGui::TextUnformatted(tr("分隔符"));
         int delimiter_index = static_cast<int>(delimiter);
+        const std::string delimiter_items =
+            combo_items({tr("自动"), tr("空白"), tr("逗号"), tr("制表符")});
         if (ImGui::Combo("##delimiter", &delimiter_index,
-                         "自动\0空白\0逗号\0制表符\0")) {
+                         delimiter_items.c_str())) {
             delimiter = static_cast<Delimiter>(delimiter_index);
             changed = true;
         }
         ImGui::BeginDisabled(layout_index == 1);
-        ImGui::TextUnformatted("数据列");
-        changed |= ImGui::InputTextWithHint("##data_columns", "除时间列外的全部列，例如 2,3", &data_columns);
-        ImGui::TextUnformatted("时间列");
-        changed |= ImGui::InputTextWithHint("##time_column", "秒值列号，例如 1", &time_column);
+        ImGui::TextUnformatted(tr("数据列"));
+        changed |= ImGui::InputTextWithHint("##data_columns", tr("除时间列外的全部列，例如 2,3"),
+                                            &data_columns);
+        ImGui::TextUnformatted(tr("时间列"));
+        changed |= ImGui::InputTextWithHint("##time_column", tr("秒值列号，例如 1"), &time_column);
         ImGui::EndDisabled();
-        ImGui::TextUnformatted("数值因子");
-        changed |= ImGui::InputTextWithHint("##numeric_factor", "可选样本乘数", &numeric_factor);
-        tooltip_if_hovered("在原生解码和仪器标定之后应用的样本乘数。");
+        ImGui::TextUnformatted(tr("数值因子"));
+        changed |= ImGui::InputTextWithHint("##numeric_factor", tr("可选样本乘数"),
+                                            &numeric_factor);
+        tooltip_if_hovered(tr("在原生解码和仪器标定之后应用的样本乘数。"));
     }
 
-    section_heading("采样与源参数覆盖");
-    ImGui::TextUnformatted("采样覆盖");
+    section_heading(tr("采样与源参数覆盖"));
+    ImGui::TextUnformatted(tr("采样覆盖"));
     ImGui::SetNextItemWidth(96.0f);
     changed |= ImGui::Combo("##sampling_kind", &sampling_kind, "dt (s)\0fs (Hz)\0");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(-1.0f);
-    changed |= ImGui::InputTextWithHint("##sampling_value", "留空保持源值", &sampling_value);
+    changed |= ImGui::InputTextWithHint("##sampling_value", tr("留空保持源值"), &sampling_value);
 
-    ImGui::TextUnformatted("物理量覆盖");
-    changed |= ImGui::Checkbox("覆盖当前物理量", &quantity_override);
+    ImGui::TextUnformatted(tr("物理量覆盖"));
+    changed |= ImGui::Checkbox((std::string{tr("覆盖当前物理量")} + "##parse_quantity_override").c_str(),
+                               &quantity_override);
     if (quantity_override) {
         int quantity_index = static_cast<int>(quantity);
         ImGui::SetNextItemWidth(-1.0f);
-        if (ImGui::Combo("##parse_quantity", &quantity_index, "未知\0加速度\0速度\0位移\0计数\0")) {
+        const std::string quantity_items =
+            combo_items({tr("未知"), tr("加速度"), tr("速度"), tr("位移"), tr("计数")});
+        if (ImGui::Combo("##parse_quantity", &quantity_index, quantity_items.c_str())) {
             quantity = static_cast<Quantity>(quantity_index);
             changed = true;
             if (unit_override) {
@@ -566,8 +589,9 @@ void ParseDialogState::draw(App& app) {
             }
         }
     }
-    ImGui::TextUnformatted("输入单位覆盖");
-    changed |= ImGui::Checkbox("覆盖当前单位", &unit_override);
+    ImGui::TextUnformatted(tr("输入单位覆盖"));
+    changed |= ImGui::Checkbox((std::string{tr("覆盖当前单位")} + "##parse_unit_override").c_str(),
+                               &unit_override);
     if (unit_override) {
         const auto options = allowed_units(quantity_override, quantity);
         if (std::ranges::find(options, unit) == options.end())
@@ -588,24 +612,30 @@ void ParseDialogState::draw(App& app) {
             }
             ImGui::EndCombo();
         }
-        tooltip_if_hovered("仅说明既有样本的单位，不换算数值；输入单位与物理量必须兼容。");
+        tooltip_if_hovered(tr("仅说明既有样本的单位，不换算数值；输入单位与物理量必须兼容。"));
     }
 
-    section_heading("标定");
+    section_heading(tr("标定"));
     int calibration_index = static_cast<int>(calibration);
+    const std::string calibration_items =
+        combo_items({tr("格式默认标定"), tr("原始 counts/数值"), tr("使用文件源标定"),
+                     tr("手动标定（单位/计数）")});
     if (ImGui::Combo("##calibration", &calibration_index,
-                     "格式默认标定\0原始 counts/数值\0使用文件源标定\0手动标定（单位/计数）\0")) {
+                     calibration_items.c_str())) {
         calibration = static_cast<Calibration>(calibration_index);
         changed = true;
     }
     if (calibration == Calibration::Manual) {
-        ImGui::TextUnformatted("单位/计数");
-        changed |= ImGui::InputTextWithHint("##calibration_factor", "物理单位每计数", &calibration_factor);
-        ImGui::TextUnformatted("目标物理单位");
+        ImGui::TextUnformatted(tr("单位/计数"));
+        changed |= ImGui::InputTextWithHint("##calibration_factor", tr("物理单位每计数"),
+                                            &calibration_factor);
+        ImGui::TextUnformatted(tr("目标物理单位"));
         ImGui::SetNextItemWidth(-1.0f);
-        const std::string unit_label = calibration_unit ? std::string{name(*calibration_unit)} : "选择物理单位";
+        const std::string unit_label =
+            calibration_unit ? std::string{name(*calibration_unit)}
+                             : std::string{tr("选择物理单位")};
         if (ImGui::BeginCombo("##calibration_unit", unit_label.c_str())) {
-            if (ImGui::Selectable("（未选择）", !calibration_unit)) {
+            if (ImGui::Selectable(tr("（未选择）"), !calibration_unit)) {
                 calibration_unit.reset();
                 changed = true;
             }
@@ -624,17 +654,19 @@ void ParseDialogState::draw(App& app) {
         }
     }
     if (effective == FormatId::Sac) {
-        changed |= ImGui::Checkbox("按标准纳米单位解释 SAC IDEP", &sac_standard_units);
-        tooltip_if_hovered("仅当文件数据确实遵循 SAC 纳米制时勾选。");
+        changed |= ImGui::Checkbox((std::string{tr("按标准纳米单位解释 SAC IDEP")} +
+                                    "##parse_sac_units").c_str(),
+                                   &sac_standard_units);
+        tooltip_if_hovered(tr("仅当文件数据确实遵循 SAC 纳米制时勾选。"));
     }
 
     if (generic) {
-        section_heading("文本配置 Profile");
-        if (ImGui::Button("加载 Profile…")) {
+        section_heading(tr("文本配置 Profile"));
+        if (ImGui::Button(tr("加载 Profile…"))) {
             const std::string dir = app.settings.remember_directories ? app.settings.last_input_dir : std::string{};
             const auto chosen = open_json_dialog(dir);
             if (!chosen.error.empty()) {
-                feedback = "加载 Profile 失败：" + chosen.error;
+                feedback = tr("加载 Profile 失败：") + chosen.error;
             } else if (chosen.path) {
                 const auto profile = load_profile(*chosen.path);
                 if (has_errors(profile.diagnostics)) {
@@ -647,33 +679,35 @@ void ParseDialogState::draw(App& app) {
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("保存 Profile…")) {
+        if (ImGui::Button(tr("保存 Profile…"))) {
             try {
                 const auto options = current_options();
                 const std::string dir = app.settings.remember_directories ? app.settings.last_input_dir : std::string{};
                 const std::string default_name = path_to_utf8(path.stem()) + ".profile.json";
                 const auto chosen = save_json_dialog(dir, default_name);
                 if (!chosen.error.empty()) {
-                    feedback = "保存 Profile 失败：" + chosen.error;
+                    feedback = tr("保存 Profile 失败：") + chosen.error;
                 } else if (chosen.path) {
                     std::error_code ec;
                     const bool exists = std::filesystem::exists(*chosen.path, ec);
                     if (exists && !profile_overwrite) {
-                        feedback = "目标 Profile 已存在；如需替换，请勾选“保存时允许覆盖已有文件”。";
+                        feedback = tr("目标 Profile 已存在；如需替换，请勾选“保存时允许覆盖已有文件”。");
                     } else {
                         const auto diagnostics = save_profile(*chosen.path, options, profile_overwrite, path);
                         feedback = has_errors(diagnostics)
                                        ? diagnostic_text(diagnostics)
-                                       : "已保存 Profile：" + path_to_utf8(*chosen.path);
+                                       : tr("已保存 Profile：") + path_to_utf8(*chosen.path);
                     }
                 }
             } catch (const std::exception& problem) {
-                feedback = std::string{"保存 Profile 失败："} + problem.what();
+                feedback = std::string{tr("保存 Profile 失败：")} + problem.what();
             }
         }
-        ImGui::Checkbox("保存时允许覆盖已有文件", &profile_overwrite);
+        ImGui::Checkbox((std::string{tr("保存时允许覆盖已有文件")} +
+                         "##parse_profile_overwrite").c_str(),
+                        &profile_overwrite);
         ImGui::PushTextWrapPos(0.0f);
-        muted_text("Profile 复用既有 JSON 契约，保存文本布局与采样/物理量/单位覆盖。");
+        muted_text(tr("Profile 复用既有 JSON 契约，保存文本布局与采样/物理量/单位覆盖。"));
         ImGui::PopTextWrapPos();
     }
 
@@ -681,10 +715,10 @@ void ParseDialogState::draw(App& app) {
         ImGui::Spacing();
         const bool can_apply = !busy && has_suggestion && suggestion_applicable(suggestion);
         ImGui::BeginDisabled(!can_apply);
-        if (ImGui::Button("应用文本建议"))
+        if (ImGui::Button(tr("应用文本建议")))
             apply_suggestions(app);
         ImGui::EndDisabled();
-        tooltip_if_hovered("把当前自动识别建议合并到表单，然后重新预览。");
+        tooltip_if_hovered(tr("把当前自动识别建议合并到表单，然后重新预览。"));
     }
 
     ImGui::EndDisabled();
@@ -692,15 +726,16 @@ void ParseDialogState::draw(App& app) {
 
     ImGui::SameLine();
     ImGui::BeginChild("##parse_preview_pane", ImVec2(0.0f, body_height), false);
-    const std::string preview_title = raw_text ? raw_preview_label : std::string{"解码头段信息"};
+    const std::string preview_title =
+        raw_text ? raw_preview_label : std::string{tr("解码头段信息")};
     ImGui::TextUnformatted(preview_title.c_str());
     const float raw_height = std::max(90.0f, ImGui::GetContentRegionAvail().y * 0.46f);
     text_panel("##parse_raw_preview", raw_text ? raw_preview_text : header_preview_text,
                ImVec2(0.0f, raw_height), false,
-               raw_text ? "（空文本）" : "预览解析后显示解码头段信息。");
-    ImGui::TextUnformatted("解析反馈");
+               raw_text ? tr("（空文本）") : tr("预览解析后显示解码头段信息。"));
+    ImGui::TextUnformatted(tr("解析反馈"));
     const float feedback_height = std::max(60.0f, ImGui::GetContentRegionAvail().y);
-    text_panel("##parse_feedback", feedback, ImVec2(0.0f, feedback_height), true, "（无反馈）");
+    text_panel("##parse_feedback", feedback, ImVec2(0.0f, feedback_height), true, tr("（无反馈）"));
     ImGui::EndChild();
 
     if (changed)
@@ -713,7 +748,7 @@ void ParseDialogState::draw(App& app) {
     const float right_start = ImGui::GetWindowContentRegionMax().x - right_group_width;
     ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), right_start));
     ImGui::BeginDisabled(busy);
-    if (ImGui::Button("取消", ImVec2(button_width, 0.0f))) {
+    if (ImGui::Button(tr("取消"), ImVec2(button_width, 0.0f))) {
         close_dialog();
         ImGui::CloseCurrentPopup();
         ImGui::EndDisabled();
@@ -721,12 +756,12 @@ void ParseDialogState::draw(App& app) {
         return;
     }
     ImGui::SameLine();
-    if (ImGui::Button("预览解析", ImVec2(button_width, 0.0f)))
+    if (ImGui::Button(tr("预览解析"), ImVec2(button_width, 0.0f)))
         start_preview(app, false);
     ImGui::SameLine();
     const bool can_confirm = !busy;
     ImGui::BeginDisabled(!can_confirm);
-    if (primary_button("确认导入", ImVec2(button_width, 0.0f))) {
+    if (primary_button(tr("确认导入"), ImVec2(button_width, 0.0f))) {
         if (preview_valid && preview_result) {
             auto path_now = path;
             auto input_now = input;

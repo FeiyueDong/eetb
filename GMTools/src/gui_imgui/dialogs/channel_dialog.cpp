@@ -2,6 +2,7 @@
 
 #include "app.hpp"
 #include "common/format.hpp"
+#include "common/localization.hpp"
 #include "common/theme.hpp"
 #include "common/ui_helpers.hpp"
 
@@ -10,11 +11,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
 namespace gmtools::imgui {
 namespace {
+
+std::string combo_items(std::initializer_list<const char*> items) {
+    std::string text;
+    for (const char* item : items) {
+        text += item;
+        text += '\0';
+    }
+    return text;
+}
 
 std::string attribute(const Trace& trace, const char* key) {
     const auto it = trace.attributes.find(key);
@@ -81,7 +92,7 @@ bool ChannelDialogState::apply(App& app) {
     auto& ws = app.workspace;
     const Trace* current = ws.trace_at(channel);
     if (!current) {
-        error_text = "当前记录或通道已经不存在，无法应用修改。";
+        error_text = tr("当前记录或通道已经不存在，无法应用修改。");
         return false;
     }
     try {
@@ -90,7 +101,8 @@ bool ChannelDialogState::apply(App& app) {
         if (!sampling.empty()) {
             const auto value = parse_number(sampling);
             if (!value) {
-                error_text = sampling_kind == 0 ? "采样间隔 dt 必须是有限数字。" : "采样频率 fs 必须是有限数字。";
+                error_text = sampling_kind == 0 ? tr("采样间隔 dt 必须是有限数字。")
+                                                : tr("采样频率 fs 必须是有限数字。");
                 return false;
             }
             if (sampling_kind == 0)
@@ -228,7 +240,7 @@ bool ChannelDialogState::apply(App& app) {
         updated->data.traces[channel] = std::move(working);
         ws.record.record = std::move(updated);
         ws.mark_channel_edited(channel, semantic);
-        app.on_channel_edited(semantic);
+        app.on_channel_edited(semantic, channel);
         error_text.clear();
         return true;
     } catch (const std::exception& problem) {
@@ -240,7 +252,8 @@ bool ChannelDialogState::apply(App& app) {
 void ChannelDialogState::draw(App& app) {
     if (!open)
         return;
-    constexpr const char* id = "编辑通道参数###gmtools_channel_modal";
+    const std::string modal_title = std::string{tr("编辑通道参数")} + "###gmtools_channel_modal";
+    const char* id = modal_title.c_str();
     if (!ImGui::IsPopupOpen(id))
         ImGui::OpenPopup(id);
     if (!begin_modal(id, ImVec2(580.0f, 660.0f), ImVec2(420.0f, 360.0f)))
@@ -249,8 +262,9 @@ void ChannelDialogState::draw(App& app) {
     auto& ws = app.workspace;
     Trace* trace = ws.trace_at(channel);
     if (!ws.record.valid() || !trace) {
-        muted_text("当前记录或通道已经不存在。");
-        if (primary_button("关闭", ImVec2(100.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        muted_text(tr("当前记录或通道已经不存在。"));
+        if (primary_button(tr("关闭"), ImVec2(100.0f, 0.0f)) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             close_dialog();
             ImGui::CloseCurrentPopup();
         }
@@ -260,7 +274,7 @@ void ChannelDialogState::draw(App& app) {
 
     bool cancel = false;
     bool apply_clicked = false;
-    ImGui::TextColored(accent_color(), "编辑通道参数");
+    ImGui::TextColored(accent_color(), "%s", tr("编辑通道参数"));
     ImGui::SameLine();
     muted_text(trace_title(*trace, channel + 1));
     ImGui::Separator();
@@ -268,17 +282,18 @@ void ChannelDialogState::draw(App& app) {
     const float footer_height = ImGui::GetFrameHeightWithSpacing() + 6.0f;
     ImGui::BeginChild("##channel_form_scroll", ImVec2(0.0f, -footer_height), false);
     ImGui::PushTextWrapPos(0.0f);
-    muted_text("当前：" + timing_text(*trace) + "；" + quantity_text(trace->quantity) + "，单位 " +
+    muted_text(tr("当前：") + timing_text(*trace) + tr("；") + quantity_text(trace->quantity) +
+               tr("，单位 ") +
                std::string{gmtools::name(trace->unit)});
-    muted_text("单位覆盖只更改现有样本的单位解释，不换算数值；需要换算请在“导出波形”中选择输出单位。"
-               "需要标定请使用“导入设置”从原始输入重新解析，不会重复乘灵敏度。");
+    muted_text(tr("单位覆盖只更改现有样本的单位解释，不换算数值；需要换算请在“导出波形”中选择输出单位。"
+                  "需要标定请使用“导入设置”从原始输入重新解析，不会重复乘灵敏度。"));
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
 
     if (ImGui::BeginTable("##channel_fields", 2,
                           ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
-        ImGui::TableSetupColumn("字段", ImGuiTableColumnFlags_WidthFixed, 150.0f);
-        ImGui::TableSetupColumn("值", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn(tr("字段"), ImGuiTableColumnFlags_WidthFixed, 150.0f);
+        ImGui::TableSetupColumn(tr("值"), ImGuiTableColumnFlags_WidthStretch);
         const auto next_row = [](const char* label) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -288,24 +303,27 @@ void ChannelDialogState::draw(App& app) {
             ImGui::SetNextItemWidth(-1.0f);
         };
 
-        next_row("显示名称");
+        next_row(tr("显示名称"));
         ImGui::InputText("##name", &name);
-        tooltip_if_hovered("仅更改当前通道的显示名称，不重算数值；清空会显示为“未命名通道”。");
+        tooltip_if_hovered(tr("仅更改当前通道的显示名称，不重算数值；清空会显示为“未命名通道”。"));
 
-        next_row("采样覆盖");
+        next_row(tr("采样覆盖"));
         ImGui::SetNextItemWidth(100.0f);
         ImGui::Combo("##sampling_kind", &sampling_kind, "dt (s)\0fs (Hz)\0");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputTextWithHint("##sampling_value", "留空保持当前", &sampling_value);
-        tooltip_if_hovered("修改采样间隔/频率会影响时间轴；留空表示保持当前值。");
+        ImGui::InputTextWithHint("##sampling_value", tr("留空保持当前"), &sampling_value);
+        tooltip_if_hovered(tr("修改采样间隔/频率会影响时间轴；留空表示保持当前值。"));
 
-        next_row("物理量覆盖");
-        ImGui::Checkbox("覆盖当前物理量", &quantity_override);
+        next_row(tr("物理量覆盖"));
+        ImGui::Checkbox((std::string{tr("覆盖当前物理量")} + "##quantity_override").c_str(),
+                        &quantity_override);
         if (quantity_override) {
             int quantity_index = static_cast<int>(quantity);
             ImGui::SetNextItemWidth(-1.0f);
-            if (ImGui::Combo("##quantity", &quantity_index, "未知\0加速度\0速度\0位移\0计数\0")) {
+            const std::string quantity_items =
+                combo_items({tr("未知"), tr("加速度"), tr("速度"), tr("位移"), tr("计数")});
+            if (ImGui::Combo("##quantity", &quantity_index, quantity_items.c_str())) {
                 quantity = static_cast<Quantity>(quantity_index);
                 if (unit_override) {
                     const auto check = allowed_units(quantity_override, quantity);
@@ -313,11 +331,12 @@ void ChannelDialogState::draw(App& app) {
                         unit = check.empty() ? Unit::Unknown : check.front();
                 }
             }
-            tooltip_if_hovered("物理量与单位必须兼容；留待后续核心约束会拒绝不兼容组合。");
+            tooltip_if_hovered(tr("物理量与单位必须兼容；留待后续核心约束会拒绝不兼容组合。"));
         }
 
-        next_row("输入单位覆盖");
-        ImGui::Checkbox("覆盖当前单位", &unit_override);
+        next_row(tr("输入单位覆盖"));
+        ImGui::Checkbox((std::string{tr("覆盖当前单位")} + "##unit_override").c_str(),
+                        &unit_override);
         if (unit_override) {
             const auto options = allowed_units(quantity_override, quantity);
             if (std::ranges::find(options, unit) == options.end())
@@ -336,36 +355,36 @@ void ChannelDialogState::draw(App& app) {
                 }
                 ImGui::EndCombo();
             }
-            tooltip_if_hovered("单位为既有样本的物理量解释，不改变数值大小。");
+            tooltip_if_hovered(tr("单位为既有样本的物理量解释，不改变数值大小。"));
         }
 
-        next_row("首样本 UTC");
+        next_row(tr("首样本 UTC"));
         ImGui::InputTextWithHint("##start_utc", "YYYY-MM-DDTHH:MM:SS[.fraction]Z", &start_utc);
-        tooltip_if_hovered("修改或清空首样本 UTC；该字段可直接编辑。");
+        tooltip_if_hovered(tr("修改或清空首样本 UTC；该字段可直接编辑。"));
 
-        next_row("相对起点 (s)");
-        ImGui::InputTextWithHint("##relative_start", "留空表示清除", &relative_start);
-        tooltip_if_hovered("修改或清空文件相对时间起点（秒）。");
+        next_row(tr("相对起点 (s)"));
+        ImGui::InputTextWithHint("##relative_start", tr("留空表示清除"), &relative_start);
+        tooltip_if_hovered(tr("修改或清空文件相对时间起点（秒）。"));
 
         next_row("Network");
-        ImGui::InputTextWithHint("##network", "未知", &network);
+        ImGui::InputTextWithHint("##network", tr("未知"), &network);
         next_row("Station");
-        ImGui::InputTextWithHint("##station", "未知", &station);
+        ImGui::InputTextWithHint("##station", tr("未知"), &station);
         next_row("Location");
-        ImGui::InputTextWithHint("##location", "未知；-- 表示已知空代码", &location);
-        tooltip_if_hovered("清空表示移除已知值；输入 -- 表示已知的空位置代码。");
+        ImGui::InputTextWithHint("##location", tr("未知；-- 表示已知空代码"), &location);
+        tooltip_if_hovered(tr("清空表示移除已知值；输入 -- 表示已知的空位置代码。"));
         next_row("Channel code");
-        ImGui::InputTextWithHint("##channel_code", "未知", &channel_code);
+        ImGui::InputTextWithHint("##channel_code", tr("未知"), &channel_code);
         next_row("Source ID (SID)");
         ImGui::InputTextWithHint("##source_id", "FDSN:NET_STA_LOC_B_A_Z", &source_id);
-        tooltip_if_hovered("FDSN 源标识。与 NSLC 分立编辑，由核心校验合法性。");
+        tooltip_if_hovered(tr("FDSN 源标识。与 NSLC 分立编辑，由核心校验合法性。"));
         ImGui::EndTable();
     }
 
     ImGui::Spacing();
     ImGui::PushTextWrapPos(0.0f);
-    muted_text("名称等描述性修改只更新显示与导出元数据；采样、物理量、单位或时间起点修改会使相关处理/分析结果失效。"
-               "取消或关闭弹窗不会修改记录。");
+    muted_text(tr("名称等描述性修改只更新显示与导出元数据；采样、物理量、单位或时间起点修改会使相关处理/分析结果失效。"
+                  "取消或关闭弹窗不会修改记录。"));
     ImGui::PopTextWrapPos();
     if (!error_text.empty()) {
         ImGui::Spacing();
@@ -373,10 +392,11 @@ void ChannelDialogState::draw(App& app) {
     }
     ImGui::EndChild();
     ImGui::Separator();
-    if (ImGui::Button("取消", ImVec2(100.0f, 0.0f)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+    if (ImGui::Button(tr("取消"), ImVec2(100.0f, 0.0f)) ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         cancel = true;
     ImGui::SameLine();
-    if (primary_button("应用修改", ImVec2(130.0f, 0.0f)))
+    if (primary_button(tr("应用修改"), ImVec2(130.0f, 0.0f)))
         apply_clicked = true;
     if (cancel) {
         close_dialog();

@@ -1,7 +1,9 @@
 #include "pages/analysis_common.hpp"
 
+#include "common/chart_capture_ui.hpp"
 #include "common/file_dialog.hpp"
 #include "common/format.hpp"
+#include "common/localization.hpp"
 #include "common/theme.hpp"
 #include "common/ui_helpers.hpp"
 
@@ -11,6 +13,7 @@
 #include <cmath>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -29,26 +32,19 @@ struct AvailableCurve {
     std::string quantity_tag;
     std::string compatibility_tag;
     std::string data_tag;
-    const char* label{"原始数据"};
+    const char* label{tr("原始数据")};
     ImVec4 color;
     bool show{true};
+    const XySeriesInfo* info{nullptr};
+    const std::vector<std::size_t>* valid_indices{nullptr};
 };
 
-std::optional<std::pair<double, double>> full_y_domain(const std::vector<double>& y, bool log_y) {
-    bool found = false;
-    double minimum = std::numeric_limits<double>::infinity();
-    double maximum = -std::numeric_limits<double>::infinity();
-    for (const double value : y) {
-        if (!std::isfinite(value))
-            continue;
-        if (log_y && !(value > 0.0))
-            continue;
-        minimum = std::min(minimum, value);
-        maximum = std::max(maximum, value);
-        found = true;
-    }
-    if (!found || !std::isfinite(minimum) || !std::isfinite(maximum))
+std::optional<std::pair<double, double>> full_y_domain(const XySeriesInfo& info, bool log_y) {
+    const auto range = log_y ? info.y_domain_log : info.y_domain_linear;
+    if (!range || !std::isfinite(range->first) || !std::isfinite(range->second))
         return std::nullopt;
+    double minimum = range->first;
+    double maximum = range->second;
     if (maximum == minimum) {
         if (log_y) {
             minimum *= 0.9;
@@ -72,6 +68,27 @@ std::optional<std::pair<double, double>> full_y_domain(const std::vector<double>
     if (!(maximum > minimum))
         return std::nullopt;
     return std::pair{minimum, maximum};
+}
+
+void refresh_curve_cache(XyViewState::CurveCache& cache, const std::string& data_tag,
+                         const std::vector<double>& x, const std::vector<double>& y) {
+    const auto count = std::min(x.size(), y.size());
+    if (cache.valid && cache.data_tag == data_tag && cache.info.count == count)
+        return;
+    cache = XyViewState::CurveCache{};
+    cache.valid = true;
+    cache.data_tag = data_tag;
+    cache.info = analyze_xy_series(x, y);
+}
+
+void refresh_valid_indices(XyViewState::CurveCache& cache, const std::vector<double>& x,
+                           const std::vector<double>& y, bool log_x, bool log_y) {
+    if (cache.indices_valid && cache.indices_log_x == log_x && cache.indices_log_y == log_y)
+        return;
+    cache.indices_valid = true;
+    cache.indices_log_x = log_x;
+    cache.indices_log_y = log_y;
+    cache.valid_indices = xy_valid_indices(x, y, log_x, log_y);
 }
 
 void fit_y_range(const std::optional<std::pair<double, double>>& range, bool log_y,
@@ -155,7 +172,9 @@ std::string xy_cache_key(const XyViewState& view, const AnalysisCurveInput& curv
 }
 
 void refresh_xy_cache(XyViewState& view, const AnalysisCurveInput& curve, int side,
-                      const AxisView& visible, bool log_y, int width) {
+                      const AxisView& visible, bool log_y, int width,
+                      const XySeriesInfo& info,
+                      const std::vector<std::size_t>& valid_indices) {
     auto& cache = view.caches[side];
     const auto key = xy_cache_key(view, curve, visible, log_y, width);
     if (cache.valid && cache.signature == key)
@@ -163,12 +182,13 @@ void refresh_xy_cache(XyViewState& view, const AnalysisCurveInput& curve, int si
     cache.valid = true;
     cache.signature = key;
     cache.truncated = false;
-    cache.series = build_xy_display_series(*curve.x, *curve.y, visible, log_y, width,
-                                           &cache.truncated);
+    cache.series = build_xy_display_series_cached(*curve.x, *curve.y, visible, log_y, width,
+                                                   info, valid_indices, &cache.truncated);
 }
 
 void draw_xy_series(const XyViewState& view, int side, const AnalysisCurveInput& curve,
                     bool show_legend) {
+    ImPlot::PushStyleColor(ImPlotCol_Line, analysis_source_color(curve.source));
     bool first_label = true;
     for (const auto& series : view.caches[side].series) {
         if (series.x.empty())
@@ -189,6 +209,7 @@ void draw_xy_series(const XyViewState& view, int side, const AnalysisCurveInput&
         }
         first_label = false;
     }
+    ImPlot::PopStyleColor();
 }
 
 void draw_xy_hover_tooltip_row(const AnalysisCurveInput& curve, std::size_t index,
@@ -199,9 +220,9 @@ void draw_xy_hover_tooltip_row(const AnalysisCurveInput& curve, std::size_t inde
     const double x = (*curve.x)[index];
     const double y = (*curve.y)[index];
     ImGui::TextColored(analysis_source_color(curve.source), "%s", curve.label);
-    ImGui::Text("  %s：%s %s", curve.quantity_tag.c_str(), displayed_number(x).c_str(),
+    ImGui::Text(tr("  %s：%s %s"), curve.quantity_tag.c_str(), displayed_number(x).c_str(),
                 x_unit.c_str());
-    ImGui::Text("  值：%s %s", displayed_number(y).c_str(), curve.unit_text.c_str());
+    ImGui::Text(tr("  值：%s %s"), displayed_number(y).c_str(), curve.unit_text.c_str());
 }
 
 void draw_xy_marker(const AnalysisCurveInput& curve, int side, double x, double y,
@@ -250,7 +271,7 @@ ImVec4 analysis_source_color(AnalysisSource source) {
 }
 
 const char* analysis_source_label(AnalysisSource source) {
-    return source == AnalysisSource::Processed ? "处理后数据" : "原始数据";
+    return source == AnalysisSource::Processed ? tr("处理后数据") : tr("原始数据");
 }
 
 bool analysis_source_available(const Workspace& workspace, std::size_t channel,
@@ -265,23 +286,23 @@ bool analysis_source_available(const Workspace& workspace, std::size_t channel,
 std::string analysis_source_missing_reason(const Workspace& workspace, std::size_t channel,
                                            AnalysisSource source) {
     if (source == AnalysisSource::Original)
-        return "没有可用的原始通道。";
+        return tr("没有可用的原始通道。");
     const auto& processing = workspace.processing;
     if (processing.recipe.operations.empty())
-        return "处理配方为空，没有处理后数据。";
+        return tr("处理配方为空，没有处理后数据。");
     if (channel < workspace.selection.processing_selected.size() &&
         !workspace.selection.processing_selected[channel])
-        return "当前通道未勾选处理。";
+        return tr("当前通道未勾选处理。");
     if (processing.results_recipe_version != processing.recipe_version)
-        return "处理配方或源数据已修改，当前通道尚无与当前配方一致的有效处理结果。";
+        return tr("处理配方或源数据已修改，当前通道尚无与当前配方一致的有效处理结果。");
     if (processing.last_run.attempted &&
         processing.last_run.recipe_version == processing.recipe_version) {
         if (processing.last_run.state == gmtools::ProcessingState::Cancelled)
-            return "最近一次处理已取消，未发布部分结果。";
+            return tr("最近一次处理已取消，未发布部分结果。");
         if (processing.last_run.state == gmtools::ProcessingState::Failed)
-            return "最近一次处理失败，未发布部分结果；请查看时程分析页诊断。";
+            return tr("最近一次处理失败，未发布部分结果；请查看时程分析页诊断。");
     }
-    return "当前通道尚未执行处理或结果已失效。";
+    return tr("当前通道尚未执行处理或结果已失效。");
 }
 
 void reset_xy_domain(XyViewState& view) {
@@ -298,10 +319,14 @@ void reset_xy_domain(XyViewState& view) {
 
 void export_analysis_text(App& app, const std::string& default_name,
                           const std::string& extension, const std::string& filter_label,
-                          const std::string& title, const std::string& text) {
+                          const std::string& title, AnalysisExportSnapshotBuilder build_snapshot) {
     auto& ws = app.workspace;
     if (!ws.record.valid())
         return;
+    if (app.busy()) {
+        app.set_status(tr("当前有后台任务正在执行，请稍后再导出分析结果。"));
+        return;
+    }
     std::string start;
     if (app.settings.remember_directories && !app.settings.last_output_dir.empty()) {
         std::error_code ec;
@@ -314,35 +339,72 @@ void export_analysis_text(App& app, const std::string& default_name,
     }
     const auto picked = save_file_dialog(start, default_name, extension, filter_label);
     if (!picked.error.empty()) {
-        app.show_message("无法导出分析结果", picked.error);
+        app.show_message(tr("无法导出分析结果"), picked.error);
         return;
     }
     if (!picked.path)
         return;
     const auto target = *picked.path;
     const auto protected_input = ws.record.source_path;
-    const auto write_now = [&app, target, text, protected_input](bool overwrite) {
-        const auto diagnostics = save_analysis_output(target, text, overwrite, protected_input);
-        if (has_errors(diagnostics)) {
-            app.show_message("无法导出分析结果", "结果文件未写出。", diagnostic_text(diagnostics));
+    auto launch = [&app, target, protected_input, build = std::move(build_snapshot)](
+                            bool overwrite) mutable {
+        if (app.busy()) {
+            app.set_status(tr("当前有后台任务正在执行，请稍后再导出分析结果。"));
             return;
         }
-        if (app.settings.remember_directories) {
-            const auto parent = target.parent_path();
-            app.settings.last_output_dir =
-                path_to_utf8(parent.empty() ? std::filesystem::path{"."} : parent);
+        std::optional<AnalysisExportSnapshot> snapshot;
+        try {
+            snapshot = build();
+        } catch (const std::exception& error) {
+            app.show_message(tr("无法导出分析结果"), tr("未能准备分析结果快照。"), error.what());
+            return;
         }
-        app.set_status("已导出分析结果：" + path_to_utf8(target));
+        if (!snapshot || !snapshot->serialize) {
+            app.set_status(tr("未启动导出：分析结果或源数据已变化，请重新确认当前结果后再导出。"));
+            return;
+        }
+        auto text = std::make_shared<std::string>();
+        auto diagnostics = std::make_shared<Diagnostics>();
+        const bool started = app.start_task(
+            TaskKind::AnalysisExport, tr("正在导出分析结果…"),
+            [snapshot = std::move(*snapshot), target, protected_input, overwrite, text,
+             diagnostics](std::stop_token) {
+                *text = snapshot.serialize();
+                *diagnostics =
+                    save_analysis_output(target, *text, overwrite, protected_input);
+            },
+            [&app, target, diagnostics] {
+                if (!app.task_error.empty()) {
+                    app.show_message(tr("无法导出分析结果"), tr("结果文件未写出。"), app.task_error);
+                    app.set_status(tr("分析结果导出失败：") + app.task_error);
+                    return;
+                }
+                if (has_errors(*diagnostics)) {
+                    app.show_message(tr("无法导出分析结果"), tr("结果文件未写出。"),
+                                     diagnostic_text(*diagnostics));
+                    app.set_status(tr("分析结果未写出：目标可能已存在、被保护或无法写入。"));
+                    return;
+                }
+                if (app.settings.remember_directories) {
+                    const auto parent = target.parent_path();
+                    app.settings.last_output_dir =
+                        path_to_utf8(parent.empty() ? std::filesystem::path{"."} : parent);
+                }
+                app.set_status(tr("已导出分析结果：") + path_to_utf8(target));
+            });
+        if (!started)
+            app.set_status(tr("无法启动分析结果导出：当前有其他后台任务正在执行。"));
     };
     std::error_code ec;
     const bool exists = std::filesystem::exists(target, ec);
     if (!ec && exists) {
-        app.ask_confirm(title + "：覆盖现有文件？",
-                        path_to_utf8(target) + " 已存在，覆盖后原文件内容将丢失。", "覆盖保存",
-                        [write_now] { write_now(true); });
+        app.ask_confirm(title + tr("：覆盖现有文件？"),
+                        path_to_utf8(target) + tr(" 已存在，覆盖后原文件内容将丢失。"),
+                        tr("覆盖保存"),
+                        [launch = std::move(launch)]() mutable { launch(true); });
         return;
     }
-    write_now(false);
+    launch(false);
 }
 
 void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y,
@@ -383,24 +445,33 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
     if (available.empty())
         return;
 
+    // Statistics and validity are recomputed only when the data identity
+    // changes, not on every frame or every pan/zoom.
+    for (auto& entry : available) {
+        auto& cache = view.curve_caches[entry.side];
+        refresh_curve_cache(cache, entry.data_tag, *entry.x, *entry.y);
+        entry.info = &cache.info;
+    }
+
     if (log_y) {
         bool missing_positive = false;
         for (const auto& entry : available)
-            if (!full_y_domain(*entry.y, true)) {
+            if (!full_y_domain(*entry.info, true)) {
                 missing_positive = true;
                 break;
             }
         if (missing_positive) {
             log_y = false;
             reset_xy_domain(view);
-            app.set_status("存在没有正值的曲线，已关闭对数纵轴；完整计算结果未修改。");
+            app.set_status(tr("存在没有正值的曲线，已关闭对数纵轴；完整计算结果未修改。"));
         }
     }
 
     if (!view.x_axis.valid()) {
         std::optional<std::pair<double, double>> x_domain;
         for (const auto& entry : available) {
-            const auto domain = xy_x_domain(*entry.x, log_x);
+            const auto domain =
+                log_x ? entry.info->x_domain_log : entry.info->x_domain_linear;
             if (!domain)
                 continue;
             if (!x_domain)
@@ -413,9 +484,9 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
         if (!x_domain && log_x) {
             log_x = false;
             reset_xy_domain(view);
-            app.set_status("所选结果没有正的横坐标值，已关闭对数横轴；完整计算结果未修改。");
+            app.set_status(tr("所选结果没有正的横坐标值，已关闭对数横轴；完整计算结果未修改。"));
             for (const auto& entry : available) {
-                const auto domain = xy_x_domain(*entry.x, false);
+                const auto domain = entry.info->x_domain_linear;
                 if (!domain)
                     continue;
                 if (!x_domain)
@@ -429,13 +500,13 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
         if (!x_domain)
             return;
         if (!set_xy_axis(view.x_axis, x_domain->first, x_domain->second, log_x)) {
-            app.set_status("无法为当前 XY 数据建立坐标轴范围。");
+            app.set_status(tr("无法为当前 XY 数据建立坐标轴范围。"));
             return;
         }
         view.need_reset = true;
         view.reset_y[0] = view.reset_y[1] = true;
         for (const auto& entry : available) {
-            const auto full_y = full_y_domain(*entry.y, log_y);
+            const auto full_y = full_y_domain(*entry.info, log_y);
             if (!full_y)
                 continue;
             view.y_full_min[entry.side] = full_y->first;
@@ -451,12 +522,18 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
         }
     }
 
+    for (auto& entry : available) {
+        auto& cache = view.curve_caches[entry.side];
+        refresh_valid_indices(cache, *entry.x, *entry.y, log_x, log_y);
+        entry.valid_indices = &cache.valid_indices;
+    }
+
     std::vector<AvailableCurve> drawn;
     for (const auto& entry : available)
         if (entry.show)
             drawn.push_back(entry);
     if (drawn.empty()) {
-        muted_text("当前对比曲线均已隐藏；勾选上方复选框可恢复显示。");
+        muted_text(tr("当前对比曲线均已隐藏；勾选上方复选框可恢复显示。"));
         return;
     }
 
@@ -486,7 +563,9 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
         if (reset_y) {
             std::optional<std::pair<double, double>> combined;
             for (const auto& entry : drawn) {
-                const auto range = visible_xy_y_range(*entry.x, *entry.y, view.x_axis, log_y);
+                const auto range = visible_xy_y_range_cached(
+                    *entry.x, *entry.y, view.x_axis, log_y, *entry.info,
+                    *entry.valid_indices);
                 if (!range)
                     continue;
                 if (!combined)
@@ -515,11 +594,12 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
             const AxisView visible = read_visible_x_axis(view.x_axis);
             const int width = std::max(1, static_cast<int>(ImPlot::GetPlotSize().x));
             for (const auto& entry : drawn) {
-                refresh_xy_cache(view, curves[entry.index], entry.side, visible, log_y, width);
+                refresh_xy_cache(view, curves[entry.index], entry.side, visible, log_y, width,
+                                 *entry.info, *entry.valid_indices);
                 any_truncated = any_truncated || view.caches[entry.side].truncated;
                 draw_xy_series(view, entry.side, curves[entry.index], true);
             }
-            if (ImPlot::IsPlotHovered()) {
+            if (!app.chart_capture.suppress_overlays() && ImPlot::IsPlotHovered()) {
                 const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
                 struct Hit {
                     const AvailableCurve* curve{nullptr};
@@ -529,8 +609,9 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
                 };
                 std::vector<Hit> hits;
                 for (const auto& entry : drawn) {
-                    const auto index =
-                        nearest_xy_sample(*entry.x, *entry.y, visible, log_y, mouse.x);
+                    const auto index = nearest_xy_sample_cached(
+                        *entry.x, *entry.y, visible, log_y, mouse.x, *entry.info,
+                        *entry.valid_indices);
                     if (!index)
                         continue;
                     Hit hit;
@@ -543,7 +624,7 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
                 }
                 if (!hits.empty()) {
                     ImGui::BeginTooltip();
-                    ImGui::TextUnformatted("完整结果最近点");
+                    ImGui::TextUnformatted(tr("完整结果最近点"));
                     ImGui::Separator();
                     for (const auto& hit : hits)
                         draw_xy_hover_tooltip_row(curves[hit.curve->index], *hit.index, x_unit,
@@ -552,6 +633,7 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
                 }
             }
             ImPlot::EndPlot();
+            record_chart_item(app.chart_capture);
         }
         if (plot_drawn) {
             view.need_reset = false;
@@ -573,7 +655,10 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
             const int side = entry.side;
             if (two_plots) {
                 ImGui::TextColored(entry.color, "%s", entry.label);
-                tooltip_if_hovered("此图纵轴使用该来源自身的物理量/单位与结果；不与其他来源共用纵轴。");
+                record_chart_item(app.chart_capture);
+                if (!app.chart_capture.suppress_overlays())
+                    tooltip_if_hovered(
+                        tr("此图纵轴使用该来源自身的物理量/单位与结果；不与其他来源共用纵轴。"));
             }
             const std::string single_plot_id =
                 two_plots ? std::string(plot_id) + "_" + std::to_string(side) : std::string(plot_id);
@@ -584,7 +669,9 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
                 ImPlot::SetNextAxisLimits(ImAxis_X1, view.x_axis.view_min, view.x_axis.view_max,
                                           ImPlotCond_Always);
             if (reset_this_y) {
-                const auto range = visible_xy_y_range(*entry.x, *entry.y, view.x_axis, log_y);
+                const auto range = visible_xy_y_range_cached(
+                    *entry.x, *entry.y, view.x_axis, log_y, *entry.info,
+                    *entry.valid_indices);
                 double low = full_min;
                 double high = full_max;
                 fit_y_range(range, log_y, full_min, full_max, low, high);
@@ -602,25 +689,28 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
                               log_x, log_y, x_label, entry.y_label);
                 const AxisView visible = read_visible_x_axis(view.x_axis);
                 const int width = std::max(1, static_cast<int>(ImPlot::GetPlotSize().x));
-                refresh_xy_cache(view, curves[entry.index], side, visible, log_y, width);
+                refresh_xy_cache(view, curves[entry.index], side, visible, log_y, width,
+                                 *entry.info, *entry.valid_indices);
                 any_truncated = any_truncated || view.caches[side].truncated;
                 draw_xy_series(view, side, curves[entry.index], false);
-                if (ImPlot::IsPlotHovered()) {
+                if (!app.chart_capture.suppress_overlays() && ImPlot::IsPlotHovered()) {
                     const ImPlotPoint mouse = ImPlot::GetPlotMousePos();
-                    const auto index =
-                        nearest_xy_sample(*entry.x, *entry.y, visible, log_y, mouse.x);
+                    const auto index = nearest_xy_sample_cached(
+                        *entry.x, *entry.y, visible, log_y, mouse.x, *entry.info,
+                        *entry.valid_indices);
                     if (index) {
                         const double x = (*entry.x)[*index];
                         const double y = (*entry.y)[*index];
                         draw_xy_marker(curves[entry.index], side, x, y, true);
                         ImGui::BeginTooltip();
-                        ImGui::TextUnformatted("完整结果最近点");
+                        ImGui::TextUnformatted(tr("完整结果最近点"));
                         ImGui::Separator();
                         draw_xy_hover_tooltip_row(curves[entry.index], *index, x_unit, nullptr, {});
                         ImGui::EndTooltip();
                     }
                 }
                 ImPlot::EndPlot();
+                record_chart_item(app.chart_capture);
             }
             if (plot_drawn) {
                 any_drawn = true;
@@ -641,7 +731,7 @@ void draw_analysis_xy_plot(App& app, XyViewState& view, bool& log_x, bool& log_y
         }
     }
     if (any_truncated)
-        muted_text("当前范围点数较多，显示已按屏幕分区保守降采样并保留极值；悬浮与导出仍使用完整结果。");
+        muted_text(tr("当前范围点数较多，显示已按屏幕分区保守降采样并保留极值；悬浮与导出仍使用完整结果。"));
 }
 
 }  // namespace gmtools::imgui

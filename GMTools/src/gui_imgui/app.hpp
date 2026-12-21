@@ -1,10 +1,13 @@
 #pragma once
 
 #include "common/settings.hpp"
+#include "common/chart_capture_state.hpp"
+#include "dialogs/batch_dialog.hpp"
 #include "dialogs/channel_dialog.hpp"
 #include "dialogs/export_dialog.hpp"
 #include "dialogs/misc_dialogs.hpp"
 #include "dialogs/parse_dialog.hpp"
+#include "dialogs/preset_dialog.hpp"
 #include "dialogs/settings_dialog.hpp"
 #include "workspace/workspace.hpp"
 
@@ -24,15 +27,22 @@ struct GLFWwindow;
 
 namespace gmtools::imgui {
 
-enum class TaskKind { None, OpenFile, Preview, Export, Process, Analysis };
-
-enum class AnalysisTaskType { Spectrum, ResponseSpectrum, GroundMotion };
-
-struct AnalysisRequest {
-    AnalysisTaskType type{AnalysisTaskType::Spectrum};
-    std::size_t channel{0};
-    AnalysisSource source{AnalysisSource::Original};
+enum class TaskKind {
+    None,
+    OpenFile,
+    Preview,
+    Export,
+    Process,
+    Analysis,
+    AnalysisExport,
+    Batch,
+    PngExport,
 };
+
+// Why the current background task was asked to stop. Completion handling uses
+// this to distinguish an explicit user cancel from supersession by newer
+// parameters or by turning automatic processing off.
+enum class TaskCancelReason { None, User, Superseded, AutoDisabled, Priority, Shutdown };
 
 struct App {
     App() = default;
@@ -51,13 +61,14 @@ struct App {
                     std::function<void()> complete,
                     std::optional<AnalysisRequest> analysis = std::nullopt,
                     bool automatic_processing = false);
-    void request_cancel_task();
+    void request_cancel_task(TaskCancelReason reason = TaskCancelReason::User);
+    void cancel_processing();
     void poll_tasks();
     void service_tasks();
 
     // --- 处理配方调度 ---
     void on_recipe_changed();
-    void on_channel_edited(bool semantic);
+    void on_channel_edited(bool semantic, std::size_t channel);
     void on_processing_selection_changed();
     void on_auto_update_toggled(bool enabled);
     void schedule_auto_processing(double delay_seconds = 0.28);
@@ -70,6 +81,9 @@ struct App {
     void ensure_analysis(AnalysisTaskType type, std::size_t channel, AnalysisSource source);
     void force_analysis(AnalysisTaskType type, std::size_t channel, AnalysisSource source);
     void cancel_active_analysis(AnalysisTaskType type);
+    void reconcile_analysis_state();
+    void discard_analysis_requests(const std::function<bool(const AnalysisRequest&)>& predicate,
+                                   bool cancel_active, TaskCancelReason reason);
     void queue_analysis(const AnalysisRequest& request);
     bool start_analysis_task(const AnalysisRequest& request);
     bool analysis_request_pending(const AnalysisRequest& request) const;
@@ -90,6 +104,17 @@ struct App {
     void open_export_dialog();
     void open_settings_dialog();
     void show_file_details();
+    void open_batch_window();
+    void open_preset_dialog(PresetDialogMode mode);
+    void request_chart_png(std::string key, std::string default_name);
+    void arm_chart_png(std::string key, std::filesystem::path target, bool overwrite);
+    bool dispatch_pending_png_export();
+    void capture_ready_chart_png();
+    // Manager already obtained the explicit full-apply confirmation; this
+    // re-reads the original input bytes with the preset ReadOptions and commits
+    // through commit_parsed only on success.
+    void start_apply_preset_to_record(const ConversionPreset& preset);
+    ConversionPreset current_main_preset() const;
 
     // 从解析弹窗或快速导入提交新记录；调用方已完成替换确认。
     void commit_parsed(std::filesystem::path path, std::shared_ptr<const InputFile> input,
@@ -138,6 +163,8 @@ struct App {
     ChannelDialogState channel_dialog;
     ExportDialogState export_dialog;
     SettingsDialogState settings_dialog;
+    BatchDialogState batch;
+    PresetDialogState preset_dialog;
 
     // --- 后台任务状态 ---
     TaskKind task_kind{TaskKind::None};
@@ -150,12 +177,17 @@ struct App {
     std::optional<AnalysisRequest> active_analysis;
     bool processing_task_automatic{false};
     std::atomic<bool> task_stop_requested{false};
+    TaskCancelReason task_cancel_reason{TaskCancelReason::None};
 
     bool auto_processing_pending{false};
     double auto_processing_deadline{0.0};
     bool manual_processing_pending{false};
     std::deque<AnalysisRequest> pending_analysis;
     std::uint64_t analysis_token{0};
+
+    // --- 图表 PNG 捕获（UI 线程登记/回读像素，后台编码与安全写出）---
+    ChartCaptureState chart_capture;
+    std::optional<PngExportJob> pending_png_job;
 
     bool shutdown_done{false};
 };

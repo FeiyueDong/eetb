@@ -264,10 +264,19 @@ if has_config("build_tests") then
         add_includedirs("src/gui_imgui")
         add_files("tests/test_imgui_logic.cpp",
                   "src/gui_imgui/common/axis.cpp",
+                  "src/gui_imgui/common/chart_export.cpp",
+                  "src/gui_imgui/common/chart_keys.cpp",
                   "src/gui_imgui/common/format.cpp",
+                  "src/gui_imgui/common/localization.cpp",
                   "src/gui_imgui/common/plot_series.cpp",
+                  "src/gui_imgui/common/png_capture.cpp",
+                  "src/gui_imgui/common/preset_store.cpp",
+                  "src/gui_imgui/common/settings.cpp",
                   "src/gui_imgui/common/xy_plot.cpp",
                   "src/gui_imgui/workspace/workspace.cpp")
+        if is_plat("windows") then
+            add_syslinks("advapi32")
+        end
         set_rundir("$(projectdir)")
     target_end()
 end
@@ -289,7 +298,8 @@ if has_config("build_imgui") then
             add_syslinks("gtk-3", "gobject-2.0", "glib-2.0", "gdk-3", "pango-1.0", "cairo",
                          "gdk_pixbuf-2.0", "GL", "dl", "pthread")
         elseif is_plat("windows") then
-            add_syslinks("opengl32", "ole32", "uuid", "shell32", "user32", "gdi32", "imm32")
+            add_syslinks("opengl32", "ole32", "uuid", "shell32", "user32", "gdi32", "imm32",
+                         "advapi32")
         elseif is_plat("macosx") then
             add_frameworks("Cocoa", "IOKit", "AppKit", "UniformTypeIdentifiers")
         end

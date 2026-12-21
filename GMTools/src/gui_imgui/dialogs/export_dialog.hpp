@@ -1,5 +1,6 @@
 #pragma once
 
+#include "common/preset_store.hpp"
 #include "gmtools/gmtools.hpp"
 
 #include <cstddef>
@@ -36,6 +37,10 @@ struct ExportDialogState {
     bool overwrite{false};
     bool history_sidecar{true};
     bool execution_report{false};
+
+    std::vector<PresetListEntry> presets;
+    int preset_choice{0};
+    std::string preset_message;
 
     bool has_result{false};
     ExportResult result;

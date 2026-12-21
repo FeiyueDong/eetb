@@ -283,6 +283,11 @@ std::string encode_preset(const ConversionPreset& preset);
 PresetResult load_preset(const std::filesystem::path& path);
 Diagnostics save_preset(const std::filesystem::path& path, const ConversionPreset& preset,
                         bool overwrite = false, const std::filesystem::path& protected_input = {});
+// Writes opaque exported bytes (for example a PNG image) with the same
+// staging, source-protection and explicit-overwrite rules as other outputs.
+Diagnostics save_binary_output(const std::filesystem::path& path,
+                               std::span<const std::byte> bytes, bool overwrite = false,
+                               const std::filesystem::path& protected_input = {});
 ReadResult read(std::span<const std::byte> bytes, const ReadOptions& options = {});
 Diagnostics apply_overrides(Trace& trace, const Overrides& overrides);
 WriteResult write(const Trace& trace, const WriteOptions& options);
